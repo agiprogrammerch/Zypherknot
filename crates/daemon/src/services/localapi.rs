@@ -90,7 +90,8 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
             "platform": hostcaps::platform_caps().names(),
             "announced": hostcaps::announced_caps(state.clipboard.caps().bits()).names(),
             "clipboard_backend": state.clipboard.kind(),
-            "connected_devices": state.connections.len(),
+            // The UI matches devices by fingerprint, so send the list.
+            "connected_devices": state.connections.connected(),
         }),
         "offer" => {
             let mut pairing = state.pairing.lock().await;
@@ -409,6 +410,8 @@ async fn status_response(state: &LocalApiState) -> Value {
         "session": zk_core::discovery::detect_session().as_str(),
         "caps": hostcaps::announced_caps(state.clipboard.caps().bits()).names(),
         "paired_devices": devices,
+        // The UI matches devices by fingerprint, so send the list (not a count).
+        "connected_devices": state.connections.connected(),
         "pending_pairings": pending,
     })
 }

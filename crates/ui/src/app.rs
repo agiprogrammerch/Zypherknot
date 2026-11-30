@@ -144,6 +144,23 @@ fn call_or_empty(request: &Value) -> Value {
 
 /// Render one page from its daemon response.
 fn render(page: &str, container: &gtk::Box, response: &Value) {
+    // A missing daemon must read as a state, not as a page full of "?".
+    if response.get("ok") == Some(&Value::Bool(false)) {
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("cannot reach zkd");
+        let short = message.lines().next().unwrap_or(message);
+        if let Some(list) = first_list_box(container.upcast_ref()) {
+            let label = gtk::Label::new(Some(&format!(
+                "zkd is not running — start it with: systemctl --user start zypherknotd\n({short})"
+            )));
+            label.add_css_class("dim-label");
+            label.set_wrap(true);
+            fill_list_box(&list, &[], &format!("{short}"));
+        }
+        return;
+    }
     let now = state_now_ms();
     match page {
         "overview" => {
@@ -212,6 +229,11 @@ fn fill_first_list(container: &gtk::Box, lines: &[String]) {
     if let Some(list) = first_list_box(container.upcast_ref()) {
         crate::pages::fill_list(&list, lines, if lines.is_empty() { "—" } else { "" });
     }
+}
+
+/// Fill a list box directly (used by the daemon-down state).
+fn fill_list_box(list: &gtk::ListBox, lines: &[String], empty: &str) {
+    crate::pages::fill_list(list, lines, empty);
 }
 
 /// Depth-first search for the first ListBox in the widget tree.

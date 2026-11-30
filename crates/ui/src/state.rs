@@ -345,6 +345,30 @@ mod tests {
     }
 
     #[test]
+    fn connected_devices_list_drives_connected_state() {
+        // The daemon must send fingerprints (not a count) for the UI to match.
+        let fp = "aa".repeat(32);
+        let status = json!({
+            "connected_devices": [fp.clone()],
+            "paired_devices": [{"name": "Phone", "revoked": false, "fingerprint": fp}],
+        });
+        let rows = device_rows(&status);
+        assert!(rows[0].connected, "fingerprint list must mark the device connected");
+    }
+
+    #[test]
+    fn connected_devices_as_count_does_not_crash_or_mark() {
+        // Old (buggy) shape: a number instead of a list. Must degrade quietly.
+        let status = json!({
+            "connected_devices": 3,
+            "paired_devices": [{"name": "Phone", "revoked": false, "fingerprint": "aa".repeat(32)}],
+        });
+        let rows = device_rows(&status);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].connected, "a count cannot match any fingerprint");
+    }
+
+    #[test]
     fn device_rows_mark_connected_and_revoked() {
         let fp = "aa".repeat(32);
         let status = json!({
