@@ -401,6 +401,25 @@ async fn handle_peer(
                     }
                 }
             }
+            Payload::MicStart(_) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let mut vmic = crate::services::vmic::VirtualMic::new();
+                let result = vmic.ensure_source().and_then(|_| vmic.start_playback());
+                match result {
+                    Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
+                    Err(reason) => reply_error(&out_tx, env.msg_id, 15, &reason).await?,
+                }
+            }
+            Payload::MicFrame(_) => {
+                // Frames are carried on the media plane; the control plane only
+                // acknowledges the session (audio data rides RTP, M4.4).
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                }
+            }
             Payload::MediaCommand(command) => {
                 if session.paired_fingerprint.is_none() {
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;

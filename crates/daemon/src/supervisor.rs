@@ -109,6 +109,22 @@ impl Supervisor {
             self.config.transfer_dir.clone(),
         ));
 
+        // F14: ensure the virtual mic source exists (idempotent).
+        {
+            let mut vmic = crate::services::vmic::VirtualMic::new();
+            match vmic.ensure_source() {
+                Ok(true) => eprintln!(
+                    "zkd: virtual mic created ({})",
+                    crate::services::vmic::SOURCE_NAME
+                ),
+                Ok(false) => eprintln!(
+                    "zkd: virtual mic already present ({})",
+                    crate::services::vmic::SOURCE_NAME
+                ),
+                Err(e) => eprintln!("zkd: virtual mic unavailable: {e}"),
+            }
+        }
+
         // F7: foreground-app watcher (X11/EWMH) driving smart context buttons.
         let foreground_task = tokio::spawn({
             let connections = connections.clone();
