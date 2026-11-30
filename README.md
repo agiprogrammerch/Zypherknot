@@ -38,6 +38,11 @@ docs/            blueprint, memory budget
 
 ## Build & run (M0 skeleton)
 
+Prerequisite for the Rust workspace: `protoc` (protobuf-compiler, used by
+`prost-build` to codegen `proto/control.proto`). On Debian/Ubuntu:
+`sudo apt install protobuf-compiler`, or point prost-build at a downloaded
+binary with `PROTOC=/path/to/bin/protoc cargo build`.
+
 ```sh
 cargo build                     # workspace: zk-core, zkd, zypherknot
 cargo test                      # unit tests (bounded types, cap bits)

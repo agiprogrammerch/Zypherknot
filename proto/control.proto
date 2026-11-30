@@ -1,0 +1,447 @@
+// Zypherknot control-plane protocol (wire format for pairing, control and
+// low-rate state between the Linux host daemon (zkd) and Android clients).
+//
+// Design constraints (blueprint §5):
+//  - Two planes: control (this file, TLS 1.3, length-prefixed frames) and
+//    media (RTP/AES-GCM, separate schema, arrives with M4).
+//  - Every message fits in a bounded frame (hard cap 1 MiB — see
+//    zk_core::protocol::frame). Media payloads never travel here.
+//  - `msg_id` correlates responses to requests; `sent_at_ms` is unix epoch ms.
+
+syntax = "proto3";
+
+package zypherknot.control.v1;
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+enum Kind {
+  KIND_REQUEST = 0;
+  KIND_RESPONSE = 1;
+  KIND_EVENT = 2;
+}
+
+message Envelope {
+  uint64 msg_id = 1;
+  Kind kind = 2;
+  uint64 sent_at_ms = 3;
+  oneof payload {
+    // ---- M0: pairing, capability, housekeeping -----------------------------
+    Hello hello = 10;
+    PairRequest pair_request = 11;
+    PairChallenge pair_challenge = 12;
+    PairApprove pair_approve = 13;
+    PairReject pair_reject = 14;
+    PairResult pair_result = 15;
+    CapsExchange caps_exchange = 16;
+    ErrorInfo error = 17;
+    Ping ping = 18;
+    Pong pong = 19;
+
+    // ---- M1: clipboard, notifications, device ------------------------------
+    ClipPush clip_push = 30;
+    ClipPullRequest clip_pull_request = 31;
+    ClipHistory clip_history = 32;
+    ClipEvent clip_event = 33;
+    NotifPush notif_push = 34;
+    NotifAction notif_action = 35;
+    NotifEvent notif_event = 36;
+    Battery battery = 37;
+    FindDevice find_device = 38;
+
+    // ---- M2: files, automation --------------------------------------------
+    FileOffer file_offer = 50;
+    FileResponse file_response = 51;
+    FileChunk file_chunk = 52;
+    FileComplete file_complete = 53;
+    GuestLink guest_link = 54;
+
+    // ---- M3: input, control ------------------------------------------------
+    InputKey input_key = 70;
+    InputChar input_char = 71;
+    InputPointer input_pointer = 72;
+    InputScroll input_scroll = 73;
+    InputButton input_button = 74;
+    InputGesture input_gesture = 75;
+    PowerAction power_action = 76;
+    PowerApproval power_approval = 77;
+    ForegroundApp foreground_app = 78;
+    ProcListRequest proc_list_request = 79;
+    ProcList proc_list = 80;
+    ProcKill proc_kill = 81;
+    FsListRequest fs_list_request = 82;
+    FsList fs_list = 83;
+    CallState call_state = 84;
+    CallCommand call_command = 85;
+
+    // ---- M4: media ---------------------------------------------------------
+    ScreenStart screen_start = 100;
+    ScreenFrame screen_frame = 101;
+    ScreenStop screen_stop = 102;
+    CamStart cam_start = 103;
+    CamFrame cam_frame = 104;
+    CamStop cam_stop = 105;
+    MicStart mic_start = 106;
+    MicFrame mic_frame = 107;
+    MicStop mic_stop = 108;
+    SpeakerStart speaker_start = 109;
+    SpeakerFrame speaker_frame = 110;
+    SpeakerStop speaker_stop = 111;
+
+    // ---- M1+: media control, theme ----------------------------------------
+    MediaCommand media_command = 120;
+    MediaState media_state = 121;
+    VolumeCommand volume_command = 122;
+    Theme theme = 123;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Common
+// ---------------------------------------------------------------------------
+
+message ErrorInfo {
+  // Stable, machine-readable; not a human sentence. UI maps to copy.
+  uint32 code = 1;
+  string message = 2;
+}
+
+message Ping { uint64 nonce = 1; }
+message Pong { uint64 nonce = 1; }
+
+// ---------------------------------------------------------------------------
+// M0: pairing and capabilities
+// ---------------------------------------------------------------------------
+
+message Platform {
+  oneof value { LinuxHost linux_host = 1; AndroidClient android_client = 2; }
+  message LinuxHost {
+    string session_type = 1;  // "x11" | "wayland" | "headless"
+    string compositor = 2;    // best-effort: "gnome", "kde", "sway", ...
+  }
+  message AndroidClient {
+    int32 api_level = 1;      // Build.VERSION.SDK_INT (>= 24)
+    string release = 2;       // e.g. "13"
+    string model = 3;
+  }
+}
+
+message Hello {
+  string device_name = 1;
+  Platform platform = 2;
+  uint32 protocol_version = 3;
+  uint64 caps = 4;            // CapSet bits (zk_core::caps)
+}
+
+message PairRequest {
+  string device_name = 1;
+  Platform platform = 2;
+  uint32 protocol_version = 3;
+  uint64 caps = 4;
+  string pairing_code = 5;    // 6 digits, from the QR (out-of-band check)
+  uint64 device_id = 6;       // stable local identity of the requester
+}
+
+message PairChallenge {
+  string host_fingerprint = 1; // hex SHA-256 of host identity cert (pinned by client)
+  string host_name = 2;
+  uint64 host_caps = 3;
+}
+
+message PairApprove {
+  string approver_name = 1;
+  uint64 approver_caps = 2;
+  string client_fingerprint = 3; // client identity cert (feeds SAS + host pinning)
+  uint64 device_id = 4;
+}
+
+message PairReject { string reason = 1; }
+
+message PairResult {
+  bool paired = 1;
+  uint64 device_id = 2;
+  uint64 peer_caps = 3;
+  string peer_name = 4;
+  string reason = 5;           // set when paired == false
+  string sas = 6;             // agreed short authentication string, e.g. "7-cedar"
+}
+
+message CapsExchange {
+  uint64 caps = 1;
+  // Set when a capability tier regresses at runtime (e.g. libei unavailable).
+  repeated uint64 disabled = 2;
+}
+
+// ---------------------------------------------------------------------------
+// M1: clipboard
+// ---------------------------------------------------------------------------
+
+message ClipPush {
+  oneof payload {
+    string text = 1;
+    ClipImage image = 2;
+  }
+  uint32 revision = 3;         // monotonic per device, for dedup
+  int64 ttl_ms = 4;            // 0 = no expiry
+}
+
+message ClipImage {
+  string mime = 1;             // image/png | image/jpeg
+  bytes data = 2;              // hard cap enforced by frame limit (8 MiB app cap)
+}
+
+message ClipPullRequest {
+  int32 max_items = 1;         // <= 50
+  uint64 since_revision = 2;
+}
+
+message ClipEntry {
+  oneof payload { string text = 1; ClipImage image = 2; }
+  uint32 revision = 3;
+  uint64 timestamp_ms = 4;
+}
+
+message ClipHistory { repeated ClipEntry entries = 1; }
+
+message ClipEvent { uint32 revision = 1; }   // "clipboard changed" push signal
+
+// ---------------------------------------------------------------------------
+// M1: notifications
+// ---------------------------------------------------------------------------
+
+message NotifPush {
+  string package_name = 1;
+  string title = 2;
+  string text = 3;
+  uint64 when_ms = 4;
+  repeated NotificationAction actions = 5;   // reply/action buttons, in order
+  string channel = 6;
+  bool is_ongoing = 7;
+}
+
+message NotificationAction {
+  string label = 1;
+  int32 index = 2;
+  bool accepts_reply = 3;      // RemoteInput-style direct reply
+}
+
+message NotifAction {
+  int32 notification_id = 1;
+  int32 action_index = 2;      // which action to invoke
+  string reply_text = 3;       // for accepts_reply actions
+}
+
+message NotifEvent { uint64 id = 1; }        // dismissed/clicked acknowledgement
+
+// ---------------------------------------------------------------------------
+// M1: device housekeeping
+// ---------------------------------------------------------------------------
+
+message Battery {
+  int32 level_percent = 1;
+  bool charging = 2;
+  int32 temperature_c = 3;
+  bool low = 4;                 // level below threshold
+}
+
+message FindDevice {
+  bool start = 1;               // true = ring, false = stop
+  int32 duration_s = 2;         // auto-stop
+}
+
+// ---------------------------------------------------------------------------
+// M2: files
+// ---------------------------------------------------------------------------
+
+message FileOffer {
+  string name = 1;
+  string mime = 2;
+  uint64 size = 3;
+  bytes sha256 = 4;             // integrity; verified before FileComplete
+  int64 expires_ms = 5;
+}
+
+message FileResponse { bool accepted = 1; string reason = 2; }
+
+message FileChunk {
+  uint64 offset = 1;
+  bytes data = 2;               // <= 64 KiB each; resume by offset
+  bool final = 3;
+}
+
+message FileComplete { bytes sha256 = 1; }
+
+message GuestLink { string url = 1; uint64 expires_at_ms = 2; }
+
+// ---------------------------------------------------------------------------
+// M3: input and control
+// ---------------------------------------------------------------------------
+
+message InputKey {
+  int32 key = 1;                // host virtual key codes / Android keycodes per mode
+  repeated string modifiers = 2; // "ctrl","shift","alt","meta"
+  bool pressed = 3;
+}
+
+message InputChar { string text = 1; }
+
+message InputPointer {
+  enum Mode {
+    MODE_RELATIVE = 0;          // trackpad style (delta since last sample)
+    MODE_ABSOLUTE = 1;          // KVM cursor (device coordinates)
+  }
+  Mode mode = 1;
+  float x = 2;
+  float y = 3;
+}
+
+message InputScroll { float dx = 1; float dy = 2; }
+
+message InputButton {
+  enum Which { LEFT = 0; RIGHT = 1; MIDDLE = 2; }
+  Which button = 1;
+  bool pressed = 2;
+  int32 click_count = 3;
+}
+
+message InputGesture {
+  // Touch sequence for AccessibilityService.dispatchGesture semantics.
+  repeated GesturePoint points = 1;   // path of the stroke (<= 10 points)
+  int64 duration_ms = 2;
+  enum Type { TAP = 0; SWIPE = 1; DRAG = 2; }
+  Type type = 3;
+}
+
+message GesturePoint { float x = 1; float y = 2; }
+
+message PowerAction {
+  enum Which {
+    OFF = 0; REBOOT = 1; SLEEP = 2; HIBERNATE = 3; LOCK = 4;
+    SLEEP_THEN_HIBERNATE = 5;
+  }
+  Which which = 1;
+  string token = 2;             // correlation token for an explicit second approval
+}
+
+message PowerApproval {
+  string token = 1;
+  bool approved = 2;
+}
+
+message ForegroundApp {
+  string app_id = 1;            // .desktop id / WM_CLASS / package (best effort)
+  string title = 2;
+}
+
+message ProcListRequest { int32 max = 1; }
+message ProcEntry {
+  uint32 pid = 1;
+  string name = 2;
+  string cmdline = 3;
+  float cpu_percent = 4;
+  float mem_percent = 5;
+}
+message ProcList { repeated ProcEntry entries = 1; }
+
+message ProcKill {
+  uint32 pid = 1;
+  bool force = 2;               // SIGKILL after SIGTERM grace
+}
+
+message FsListRequest { string path = 1; int32 max_entries = 2; }
+message FsEntry {
+  string name = 1;
+  bool is_dir = 2;
+  uint64 size = 3;
+  uint64 modified_ms = 4;
+}
+message FsList { string path = 1; repeated FsEntry entries = 2; }
+
+message CallState {
+  enum Which { RINGING = 0; OFFHOOK = 1; IDLE = 2; MISSED = 3; }
+  Which which = 1;
+  string number = 2;            // present only when display rules allow
+  string contact = 3;
+  bool muted = 4;
+  bool speaker = 5;
+  bool is_voip = 6;
+  string voip_app = 7;          // package name when is_voip
+}
+
+message CallCommand {
+  enum Which { ANSWER = 0; REJECT = 1; MUTE = 2; SPEAKER = 3; HANGUP = 4; }
+  Which which = 1;
+}
+
+// ---------------------------------------------------------------------------
+// M4: media — control-plane negotiation only; frames ride the media plane.
+// (Kept here so capability negotiation has a single home.)
+// ---------------------------------------------------------------------------
+
+message ScreenStart {
+  enum Direction { HOST_TO_DEVICE = 0; DEVICE_TO_HOST = 1; }
+  Direction direction = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int32 fps = 4;
+  int32 bitrate = 5;
+}
+
+message ScreenFrame {
+  bytes payload = 1;            // small control hint only (keyframe marker etc.)
+  uint64 frame_id = 2;
+  bool keyframe = 3;
+}
+
+message ScreenStop { string reason = 1; }
+
+message CamStart {
+  enum Direction { DEVICE_TO_HOST = 0; }
+  Direction direction = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int32 fps = 4;
+  string format = 5;             // "mjpeg" | "h264"
+}
+
+message CamFrame { uint64 frame_id = 1; bool keyframe = 2; }
+
+message CamStop { string reason = 1; }
+
+message MicStart { int32 sample_rate = 1; int32 channels = 2; }
+message MicFrame { uint64 frame_id = 1; }
+message MicStop { string reason = 1; }
+
+message SpeakerStart { int32 sample_rate = 1; int32 channels = 2; }
+message SpeakerFrame { uint64 frame_id = 1; }
+message SpeakerStop { string reason = 1; }
+
+// ---------------------------------------------------------------------------
+// M1+: media control, theme
+// ---------------------------------------------------------------------------
+
+message MediaCommand {
+  enum Which { PLAY_PAUSE = 0; NEXT = 1; PREVIOUS = 2; STOP = 3; }
+  Which which = 1;
+}
+
+message MediaState {
+  bool playing = 1;
+  string title = 2;
+  string artist = 3;
+  int64 position_ms = 4;
+  int64 duration_ms = 5;
+}
+
+message VolumeCommand {
+  string device = 1;            // device id, empty = all
+  int32 percent = 2;
+  bool mute = 3;
+}
+
+message Theme {
+  string style = 1;             // one of the four theme styles
+  bool dark = 2;
+  string accent = 3;
+}
