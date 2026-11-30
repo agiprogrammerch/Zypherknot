@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zypherknot
+GenericName=Device Linker
+Comment=Local-first, zero-cloud device linking for Linux + Android
+Exec=zypherknot-ui
+Icon=network-workgroup-symbolic
+Terminal=false
+Categories=Network;Utility;GTK;
+Keywords=phone;android;clipboard;files;sync;remote;
+StartupNotify=true
