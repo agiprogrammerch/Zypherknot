@@ -28,6 +28,8 @@ pub struct LocalApiState {
     pub transfers: Arc<crate::services::transfer::TransferService>,
     /// Host input backend (M3).
     pub input: Arc<crate::services::input::HostInput>,
+    /// Web portal (F23).
+    pub portal: Arc<crate::services::portal::Portal>,
 }
 
 /// Serve the local API until cancelled.
@@ -388,6 +390,38 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 _ => json!({"ok": false, "error": "no X cursor access"}),
             }
         }
+        "portal" => {
+            // F23: mint/revoke guest tokens for the browser portal.
+            let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let portal = state.portal.clone();
+            let label = request
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("guest")
+                .to_string();
+            let secret = request
+                .get("secret")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            match action {
+                "issue" => match portal.issue(&label) {
+                    Ok(token) => json!({"ok": true, "secret": token.secret}),
+                    Err(reason) => json!({"ok": false, "error": reason}),
+                },
+                "revoke" => {
+                    let gone = portal.revoke(&secret);
+                    json!({"ok": gone, "revoked": gone})
+                }
+                "list" => json!({
+                    "ok": true,
+                    "tokens": portal.active().iter().map(|t| json!({
+                        "secret": t.secret, "label": t.label, "age_s": t.age().as_secs(),
+                    })).collect::<Vec<_>>(),
+                }),
+                other => json!({"ok": false, "error": format!("unknown portal action '{other}'")}),
+            }
+        }
         "calls" => {
             // F10: active calls across connected devices.
             let items: Vec<Value> = state
@@ -707,7 +741,7 @@ fn state_context_buttons(app: &crate::services::foreground::ForegroundApp) -> Va
         .collect()
 }
 
-/// Aggregate status for the CLI banner.
+/// Aggregate status for the status handler.
 async fn status_response(state: &LocalApiState) -> Value {
     let pairing = state.pairing.lock().await;
     let devices: Vec<Value> = pairing

@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod finddevice;
 pub mod foreground;
 pub mod input;
+pub mod portal;
 pub mod power;
 pub mod listen;
 pub mod media;

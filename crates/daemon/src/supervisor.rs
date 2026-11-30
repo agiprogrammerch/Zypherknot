@@ -118,6 +118,16 @@ impl Supervisor {
         }
 
         // F12: report whether a virtual monitor can be created (X11/RandR 1.5).
+        // F23: web portal tokens (the HTTP server lands with M6).
+        let portal = Arc::new(crate::services::portal::Portal::new(
+            self.config.transfer_dir.clone(),
+        ));
+        eprintln!(
+            "zkd: web portal ready (uploads land in {})",
+            portal.upload_dir().display()
+        );
+
+
         if crate::services::vdisplay::list_outputs().is_ok() {
             eprintln!("zkd: extended display available (X11 RandR monitors)");
         } else {
@@ -295,6 +305,7 @@ impl Supervisor {
                 clipboard: clipboard.clone(),
                 transfers: transfers.clone(),
                 input: input.clone(),
+                portal: portal.clone(),
             };
             let socket = self.config.socket_path();
             async move {
