@@ -148,7 +148,7 @@ private fun PairingCard(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Pair with host", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Scan the pairing QR shown by \`zkd pair offer\`, or paste the " +
+                "Scan the pairing QR shown by zkd pair offer, or paste the " +
                     "zypherknot://pair?... link directly.",
                 style = MaterialTheme.typography.bodySmall,
             )

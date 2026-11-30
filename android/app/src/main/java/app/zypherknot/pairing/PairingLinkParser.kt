@@ -59,25 +59,35 @@ object PairingLinkParser {
             }
         }
 
-        val host = decode(fields["h"]) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
-        val fp = decode(fields["fp"]) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
-        val code = decode(fields["c"]) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
-        if (host.isNullOrEmpty() || fp.isNullOrEmpty() || code.isNullOrEmpty()) {
+        // Required fields: absence is MISSING_FIELD, malformed escapes BAD_ESCAPE.
+        val host = required(fields, "h") ?: return LinkParseResult.Failure(LinkError.MISSING_FIELD)
+        val fp = required(fields, "fp") ?: return LinkParseResult.Failure(LinkError.MISSING_FIELD)
+        val code = required(fields, "c") ?: return LinkParseResult.Failure(LinkError.MISSING_FIELD)
+        val decodedHost = decode(host) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
+        val decodedFp = decode(fp) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
+        val decodedCode = decode(code) ?: return LinkParseResult.Failure(LinkError.BAD_ESCAPE)
+
+        val portRaw = fields["p"]
+        if (portRaw == null || portRaw.isEmpty()) {
             return LinkParseResult.Failure(LinkError.MISSING_FIELD)
         }
-        val portRaw = fields["p"]
-        if (portRaw.isNullOrEmpty()) return LinkParseResult.Failure(LinkError.MISSING_FIELD)
         val port = portRaw.toIntOrNull() ?: return LinkParseResult.Failure(LinkError.BAD_PORT)
         if (port !in 1..65535) return LinkParseResult.Failure(LinkError.BAD_PORT)
 
         return LinkParseResult.Success(
             PairingLink(
-                host = host,
+                host = decodedHost,
                 port = port,
-                fingerprint = fp.lowercase(),
-                code = code,
+                fingerprint = decodedFp.lowercase(),
+                code = decodedCode,
             )
         )
+    }
+
+    /** Non-empty value for a required key, or null when absent/empty. */
+    private fun required(fields: Map<String, String>, key: String): String? {
+        val v = fields[key] ?: return null
+        return v.ifEmpty { null }
     }
 
     /** Percent-decode; null when the escapes are malformed. */
