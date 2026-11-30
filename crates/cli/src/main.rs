@@ -46,6 +46,45 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "clip" => clip_command(args),
+        "battery" => {
+            let response =
+                client::call(&json!({"cmd": "battery"})).map_err(|e| e.to_string())?;
+            let host = &response["host"];
+            if host.is_null() {
+                println!("host battery: (desktop, no battery)");
+            } else if let Some(battery) = host.as_object() {
+                let level = battery.get("level_percent").and_then(Value::as_i64).unwrap_or(0);
+                let charging = battery.get("charging").and_then(Value::as_bool).unwrap_or(false);
+                let temp = battery.get("temperature_c").and_then(Value::as_i64).unwrap_or(0);
+                println!(
+                    "host battery: {level}%{}{}",
+                    if charging { " (charging)" } else { "" },
+                    if temp != 0 { format!(" · {temp}°C") } else { String::new() }
+                );
+            }
+            if let Some(devices) = response["devices"].as_array() {
+                if devices.is_empty() {
+                    println!("devices: none connected");
+                } else {
+                    println!("devices:");
+                    for device in devices {
+                        let name = device["name"].as_str().unwrap_or("?");
+                        match device["battery"].as_object() {
+                            Some(b) => {
+                                let level = b.get("level_percent").and_then(Value::as_i64).unwrap_or(0);
+                                let charging = b.get("charging").and_then(Value::as_bool).unwrap_or(false);
+                                println!(
+                                    "  · {name}: {level}%{}",
+                                    if charging { " (charging)" } else { "" }
+                                );
+                            }
+                            None => println!("  · {name}: (no report yet)"),
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         other => Err(format!("unknown command '{other}'\n\n{}", usage())),
     }
 }
@@ -184,6 +223,7 @@ COMMANDS:
     reject <fingerprint>   Reject a pending pairing
     revoke <fingerprint>   Revoke a paired device (durable)
     clip                   Host clipboard: `clip send <text>` / `clip history`
+    battery                Battery dashboard (host + connected devices)
     version                Print version and protocol info
     help                   Show this message
 

@@ -134,6 +134,18 @@ impl Supervisor {
             }
         });
 
+        // F20: battery push task (no-op on desktops without a battery).
+        let battery_task = tokio::spawn({
+            let connections = connections.clone();
+            async move {
+                crate::services::battery::run(
+                    crate::services::battery::PUSH_INTERVAL,
+                    connections,
+                )
+                .await;
+            }
+        });
+
         let local_api = tokio::spawn({
             let state = LocalApiState {
                 listen_port: port,
@@ -185,6 +197,7 @@ impl Supervisor {
         listener.abort();
         local_api.abort();
         ticker.abort();
+        battery_task.abort();
         watch_task.abort();
         let _ = std::fs::remove_file(self.config.socket_path());
         Ok(())

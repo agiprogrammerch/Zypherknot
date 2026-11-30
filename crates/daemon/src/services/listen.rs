@@ -139,12 +139,48 @@ async fn handle_peer(
                 let history = state.clipboard.history_wire(pull.max_items.max(0) as usize);
                 send(&out_tx, env.msg_id, Payload::ClipHistory(history)).await?;
             }
+            Payload::Battery(battery) => {
+                // F20: remember the device's latest report for the dashboard.
+                let fp = session_fingerprint(&session);
+                if !fp.is_empty() {
+                    state.connections.set_battery(&fp, battery);
+                }
+            }
+            Payload::FindDevice(find) => {
+                // F19: the paired device asked us to make noise.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let seconds = find.duration_s.clamp(1, 60) as u64;
+                eprintln!(
+                    "zkd: find-my-device triggered by paired device for {seconds}s"
+                );
+                crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
+                send(
+                    &out_tx,
+                    env.msg_id,
+                    Payload::Error(zk_core::protocol::ErrorInfo {
+                        code: 0,
+                        message: format!("beeping for {seconds}s"),
+                    }),
+                )
+                .await?;
+            }
             other => {
                 let _ = other;
                 reply_error(&out_tx, env.msg_id, 2, "unsupported message").await?;
             }
         }
     }
+}
+
+/// Fingerprint of the paired device on this session ("" before pairing).
+fn session_fingerprint(session: &SessionState) -> String {
+    session
+        .paired_fingerprint
+        .clone()
+        .unwrap_or_else(|| String::from("\0never-paired\0"))
 }
 
 /// Per-connection session state.
@@ -222,6 +258,7 @@ async fn handle_pair_request(
                 fingerprint: client_fp.clone(),
                 name: request.device_name.clone(),
                 tx: out.clone(),
+                battery: std::sync::Mutex::new(None),
             };
             if state.connections.register(connection) {
                 session.paired_fingerprint = Some(client_fp.clone());

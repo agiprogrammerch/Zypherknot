@@ -133,6 +133,36 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": e}),
             }
         }
+        "battery" => {
+            // F20 dashboard: host battery + each connected device's report.
+            // prost messages don't implement Serialize -> map fields manually.
+            fn battery_json(battery: Option<&zk_core::protocol::Battery>) -> Value {
+                battery.map_or(Value::Null, |b| {
+                    json!({
+                        "level_percent": b.level_percent,
+                        "charging": b.charging,
+                        "temperature_c": b.temperature_c,
+                        "low": b.low,
+                    })
+                })
+            }
+            let devices: Vec<Value> = crate::connections::battery_rows(&state.connections)
+                .into_iter()
+                .map(|(fingerprint, name, battery)| {
+                    json!({
+                        "name": name,
+                        "fingerprint": fingerprint,
+                        "battery": battery_json(battery.as_ref()),
+                    })
+                })
+                .collect();
+            let host = crate::services::battery::read_host_battery();
+            json!({
+                "ok": true,
+                "host": battery_json(host.as_ref()),
+                "devices": devices,
+            })
+        }
         "devices" => {
             let pairing = state.pairing.lock().await;
             let items: Vec<Value> = pairing

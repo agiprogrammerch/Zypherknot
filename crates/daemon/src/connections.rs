@@ -13,6 +13,17 @@ use std::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use zk_core::protocol::Envelope;
 
+/// Detached copy of a live connection (fingerprint, name, battery).
+#[derive(Debug, Clone)]
+pub struct ConnectionSnapshot {
+    /// Device fingerprint.
+    pub fingerprint: String,
+    /// Device name.
+    pub name: String,
+    /// Latest battery report, if any.
+    pub battery: Option<zk_core::protocol::Battery>,
+}
+
 /// Maximum simultaneously connected paired devices.
 pub const MAX_DEVICES: usize = 8;
 
@@ -25,8 +36,30 @@ pub struct Connection {
     pub name: String,
     /// Outbound channel for envelopes pushed by feature services.
     pub tx: UnboundedSender<Envelope>,
+    /// Last battery report from this device (F20 dashboard).
+    pub battery: Mutex<Option<zk_core::protocol::Battery>>,
 }
 
+impl Connection {
+    /// Record the device's latest battery report.
+    pub fn set_battery(&self, battery: zk_core::protocol::Battery) {
+        *self.battery.lock().expect("battery mutex") = Some(battery);
+    }
+
+    /// Snapshot of the device's latest battery report.
+    pub fn battery(&self) -> Option<zk_core::protocol::Battery> {
+        self.battery.lock().expect("battery mutex").clone()
+    }
+}
+
+/// Battery dashboard row: fingerprint, name, and last report.
+pub fn battery_rows(registry: &Connections) -> Vec<(String, String, Option<zk_core::protocol::Battery>)> {
+    registry
+        .snapshot()
+        .into_iter()
+        .map(|(fingerprint, name, battery)| (fingerprint, name, battery))
+        .collect()
+}
 /// Registry of live connections.
 #[derive(Debug)]
 pub struct Connections {
@@ -57,6 +90,24 @@ impl Connections {
         true
     }
 
+    /// Record a device battery report on a live connection.
+    pub fn set_battery(&self, fingerprint: &str, battery: zk_core::protocol::Battery) {
+        let live = self.live.lock().expect("connections mutex");
+        if let Some(connection) = live.get(fingerprint) {
+            connection.set_battery(battery);
+        }
+    }
+
+    /// Snapshot of a live connection by fingerprint (cloned: no guard escape).
+    pub fn find(&self, fingerprint: &str) -> Option<ConnectionSnapshot> {
+        let live = self.live.lock().expect("connections mutex");
+        live.get(fingerprint).map(|c| ConnectionSnapshot {
+            fingerprint: c.fingerprint.clone(),
+            name: c.name.clone(),
+            battery: c.battery(),
+        })
+    }
+
     /// Unregister by fingerprint. Returns true when it was registered.
     pub fn unregister(&self, fingerprint: &str) -> bool {
         self.live
@@ -79,6 +130,16 @@ impl Connections {
     /// Number of live connections.
     pub fn len(&self) -> usize {
         self.live.lock().expect("connections mutex").len()
+    }
+
+    /// Snapshot of (fingerprint, name, battery) for the dashboard.
+    pub fn snapshot(&self) -> Vec<(String, String, Option<zk_core::protocol::Battery>)> {
+        self.live
+            .lock()
+            .expect("connections mutex")
+            .values()
+            .map(|c| (c.fingerprint.clone(), c.name.clone(), c.battery()))
+            .collect()
     }
 
     /// True when at least one device is connected.
@@ -127,6 +188,7 @@ mod tests {
                 fingerprint: name.to_string(),
                 name: name.to_string(),
                 tx,
+                battery: Mutex::new(None),
             },
             rx,
         )
