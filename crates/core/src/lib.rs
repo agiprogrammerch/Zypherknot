@@ -16,10 +16,11 @@
 #![warn(missing_docs)]
 
 pub mod caps;
-pub mod discovery; // placeholder until M0.4
-pub mod identity; // placeholder until M0.3
-pub mod protocol; // placeholder until M0.2
-pub mod transport; // placeholder until M0.5
+pub mod discovery;
+pub mod identity;
+pub mod pairing;
+pub mod protocol;
+pub mod transport;
 
 /// Version of the wire protocol (bumped only on breaking changes).
 pub const PROTOCOL_VERSION: u16 = 1;
