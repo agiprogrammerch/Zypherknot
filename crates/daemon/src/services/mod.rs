@@ -7,6 +7,7 @@ pub mod browser;
 pub mod clipboard;
 pub mod finddevice;
 pub mod input;
+pub mod power;
 pub mod listen;
 pub mod localapi;
 pub mod notifications;

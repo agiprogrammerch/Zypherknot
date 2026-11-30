@@ -185,6 +185,34 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "power" => {
+            // zypherknot power <off|reboot|sleep|hibernate|lock|suspend-then-hibernate> [--now]
+            let positional: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            let Some(name) = positional.first().cloned() else {
+                return Err(
+                    "power needs an action: off|reboot|sleep|hibernate|lock|suspend-then-hibernate"
+                        .into(),
+                );
+            };
+            if !args.iter().any(|a| a == "--now") {
+                println!(
+                    "would: {name} this PC (add --now to execute; the phone path requires an explicit confirm)"
+                );
+                return Ok(());
+            }
+            let response = client::call(&json!({"cmd": "power", "action": name}))
+                .map_err(|e| e.to_string())?;
+            match response["ok"].as_bool() {
+                Some(true) => println!("accepted: {}", response["message"].as_str().unwrap_or("ok")),
+                _ => return Err(response["error"].as_str().unwrap_or("power action failed").into()),
+            }
+            Ok(())
+        }
         "transfers" => {
             let response =
                 client::call(&json!({"cmd": "transfers"})).map_err(|e| e.to_string())?;
@@ -399,6 +427,7 @@ COMMANDS:
     click [button]         Click (0=left 1=right 2=middle)
     scroll <steps>         Scroll (negative = up)
     move <x> <y>           Move the pointer (--relative for a trackpad)
+    power <action>         Host power: off|reboot|sleep|hibernate|lock [--now]
     battery                Battery dashboard (host + connected devices)
     notify                 Post a desktop notification: `notify <title> [body]`
     version                Print version and protocol info

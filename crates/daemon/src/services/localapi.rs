@@ -305,6 +305,46 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
             }
         }
+        "power-caps" => {
+            match crate::services::power::capabilities().await {
+                Ok(caps) => json!({
+                    "ok": true,
+                    "can_power_off": caps.can_power_off,
+                    "can_reboot": caps.can_reboot,
+                    "can_suspend": caps.can_suspend,
+                    "can_hibernate": caps.can_hibernate,
+                }),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
+        "power" => {
+            // F8: execute a power action. The phone's UI is what normally
+            // gates this; the CLI additionally requires --now.
+            let name = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let action = match name {
+                "off" => Some(crate::services::power::PowerAction::Off),
+                "reboot" => Some(crate::services::power::PowerAction::Reboot),
+                "sleep" => Some(crate::services::power::PowerAction::Sleep),
+                "hibernate" => Some(crate::services::power::PowerAction::Hibernate),
+                "lock" => Some(crate::services::power::PowerAction::Lock),
+                "suspend-then-hibernate" => {
+                    Some(crate::services::power::PowerAction::SleepThenHibernate)
+                }
+                other => {
+                    return json!({"ok": false, "error": format!("unknown power action '{other}'")})
+                }
+            };
+            let Some(action) = action else {
+                return json!({"ok": false, "error": "missing action"});
+            };
+            match crate::services::power::execute(action).await {
+                Ok(()) => json!({
+                    "ok": true,
+                    "message": crate::services::power::describe(action),
+                }),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
         "transfers" => {
             // F3: live transfers (both directions).
             let items: Vec<Value> = state

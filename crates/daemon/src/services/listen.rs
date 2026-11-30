@@ -317,6 +317,40 @@ async fn handle_peer(
                 let result = run_input(state.input.clone(), command).await;
                 reply_with_result(&out_tx, env.msg_id, result).await?;
             }
+            Payload::PowerAction(power) => {
+                // F8: the phone must have shown an explicit confirm (token) --
+                // refuse silently if the session is not paired.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let Some(action) = crate::services::power::PowerAction::from_wire(power.which) else {
+                    reply_error(&out_tx, env.msg_id, 11, "unknown power action").await?;
+                    continue;
+                };
+                eprintln!(
+                    "zkd: power action '{}' requested ({}), token {}",
+                    crate::services::power::describe(action),
+                    action.manager_method(),
+                    power.token
+                );
+                match crate::services::power::execute(action).await {
+                    Ok(()) => {
+                        send(
+                            &out_tx,
+                            env.msg_id,
+                            Payload::Error(zk_core::protocol::ErrorInfo {
+                                code: 0,
+                                message: crate::services::power::describe(action),
+                            }),
+                        )
+                        .await?;
+                    }
+                    Err(reason) => {
+                        reply_error(&out_tx, env.msg_id, 11, &reason).await?;
+                    }
+                }
+            }
             Payload::Battery(battery) => {
                 // F20: remember the device's latest report for the dashboard.
                 let fp = session_fingerprint(&session);
