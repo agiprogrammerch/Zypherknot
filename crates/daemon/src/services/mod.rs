@@ -12,4 +12,5 @@ pub mod listen;
 pub mod localapi;
 pub mod notifications;
 pub mod datalistener;
+pub mod tasks;
 pub mod transfer;

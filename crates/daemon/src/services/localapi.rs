@@ -305,6 +305,65 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
             }
         }
+        "procs" => {
+            let rows = tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
+                .await
+                .unwrap_or_default();
+            let items: Vec<Value> = rows
+                .iter()
+                .take(200)
+                .map(|r| json!({"pid": r.pid, "name": r.name, "cmdline": r.cmdline, "uid": r.uid}))
+                .collect();
+            json!({"ok": true, "total": rows.len(), "processes": items})
+        }
+        "kill" => {
+            let pid = request.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let force = request.get("force").and_then(Value::as_bool).unwrap_or(false);
+            if pid < 2 {
+                return json!({"ok": false, "error": "pid must be >= 2 (0 and 1 are reserved)"});
+            }
+            let grace = crate::services::tasks::DEFAULT_GRACE;
+            let result = tokio::task::spawn_blocking(move || {
+                if force {
+                    crate::services::tasks::send_signal_now(pid, 9)
+                } else {
+                    crate::services::tasks::terminate(pid, grace).map(|_| ())
+                }
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            match result {
+                Ok(()) => json!({"ok": true, "pid": pid}),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
+        "browse" => {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path_for_reply = path.clone();
+            let root = state.transfers.upload_dir().to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                crate::services::tasks::browse(&root, &path).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            {
+                Ok(rows) => {
+                    let items: Vec<Value> = rows
+                        .iter()
+                        .map(|r| {
+                            json!({
+                                "name": r.name,
+                                "is_dir": r.is_dir,
+                                "size": r.size,
+                                "modified": r.modified,
+                            })
+                        })
+                        .collect();
+                    json!({"ok": true, "path": path_for_reply, "entries": items})
+                }
+                Err(e) => json!({"ok": false, "error": e.to_string()}),
+            }
+        }
         "power-caps" => {
             match crate::services::power::capabilities().await {
                 Ok(caps) => json!({

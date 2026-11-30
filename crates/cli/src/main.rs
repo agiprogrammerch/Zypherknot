@@ -7,6 +7,22 @@ mod format;
 
 use std::process::ExitCode;
 
+/// Print a line, tolerating a closed stdout (`| head` used to panic).
+fn out(line: impl std::fmt::Display) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{line}");
+    let _ = stdout.flush();
+}
+
+/// Same, on stderr.
+fn eout(line: impl std::fmt::Display) {
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{line}");
+    let _ = stderr.flush();
+}
+
 use serde_json::{json, Value};
 use zk_core::client;
 
@@ -15,7 +31,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("zypherknot: {e}");
+            eout(format!("zypherknot: {e}"));
             ExitCode::from(1)
         }
     }
@@ -23,17 +39,17 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first() else {
-        print_usage();
+        out(usage());
         return Ok(());
     };
 
     match first.as_str() {
         "help" | "--help" | "-h" => {
-            print_usage();
+            out(usage());
             Ok(())
         }
         "version" | "--version" => {
-            println!("zypherknot {} (protocol {})", env!("CARGO_PKG_VERSION"), zk_core::PROTOCOL_VERSION);
+            out(format!("zypherknot {} (protocol {})", env!("CARGO_PKG_VERSION"), zk_core::PROTOCOL_VERSION));
             Ok(())
         }
         cmd if args.iter().any(|a| a == "--json" || a == "-j") => call_json(cmd, args),
@@ -61,7 +77,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let response = client::call(&json!({"cmd": "notify", "title": title, "body": body}))
                 .map_err(|e| e.to_string())?;
             match response["notification_id"].as_u64() {
-                Some(id) => println!("posted (desktop id {id})"),
+                Some(id) => out(format!("posted (desktop id {id})")),
                 None => println!("not posted: {}", response["error"].as_str().unwrap_or("?")),
             }
             Ok(())
@@ -213,6 +229,52 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "procs" => {
+            let response = client::call(&json!({"cmd": "procs"})).map_err(|e| e.to_string())?;
+            out(format!("{} processes", response["total"].as_u64().unwrap_or(0)));
+            if let Some(list) = response["processes"].as_array() {
+                for p in list.iter().take(40) {
+                    out(format!(
+                        "  {:>7}  {}",
+                        p["pid"].as_u64().unwrap_or(0),
+                        p["name"].as_str().unwrap_or("?")
+                    ));
+                }
+            }
+            Ok(())
+        }
+        "kill" => {
+            let pid = flag_value(args, "--pid").ok_or("kill needs --pid <n>")?;
+            let force = args.iter().any(|a| a == "--force" || a == "-9");
+            let response = client::call(&json!({"cmd": "kill", "pid": pid.parse::<u64>().unwrap_or(0), "force": force}))
+                .map_err(|e| e.to_string())?;
+            match response["ok"].as_bool() {
+                Some(true) => out(format!("signalled pid {pid}")),
+                _ => return Err(response["error"].as_str().unwrap_or("kill failed").into()),
+            }
+            Ok(())
+        }
+        "browse" => {
+            let path = args
+                .iter()
+                .skip(1)
+                .find(|a| !a.starts_with('-'))
+                .cloned()
+                .unwrap_or_default();
+            let response = client::call(&json!({"cmd": "browse", "path": path})).map_err(|e| e.to_string())?;
+            if let Some(list) = response["entries"].as_array() {
+                for e in list {
+                    out(format!(
+                        "  {}{}",
+                        if e["is_dir"].as_bool().unwrap_or(false) { "d " } else { "  " },
+                        e["name"].as_str().unwrap_or("?")
+                    ));
+                }
+            } else {
+                return Err(response["error"].as_str().unwrap_or("browse failed").into());
+            }
+            Ok(())
+        }
         "transfers" => {
             let response =
                 client::call(&json!({"cmd": "transfers"})).map_err(|e| e.to_string())?;
@@ -230,7 +292,7 @@ fn run(args: &[String]) -> Result<(), String> {
                         );
                     }
                 }
-                _ => println!("no live transfers"),
+                _ => out(format!("no live transfers")),
             }
             Ok(())
         }
@@ -239,7 +301,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 client::call(&json!({"cmd": "battery"})).map_err(|e| e.to_string())?;
             let host = &response["host"];
             if host.is_null() {
-                println!("host battery: (desktop, no battery)");
+                out(format!("host battery: (desktop, no battery)"));
             } else if let Some(battery) = host.as_object() {
                 let level = battery.get("level_percent").and_then(Value::as_i64).unwrap_or(0);
                 let charging = battery.get("charging").and_then(Value::as_bool).unwrap_or(false);
@@ -252,9 +314,9 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             if let Some(devices) = response["devices"].as_array() {
                 if devices.is_empty() {
-                    println!("devices: none connected");
+                    out(format!("devices: none connected"));
                 } else {
-                    println!("devices:");
+                    out(format!("devices:"));
                     for device in devices {
                         let name = device["name"].as_str().unwrap_or("?");
                         match device["battery"].as_object() {
@@ -266,7 +328,7 @@ fn run(args: &[String]) -> Result<(), String> {
                                     if charging { " (charging)" } else { "" }
                                 );
                             }
-                            None => println!("  · {name}: (no report yet)"),
+                            None => out(format!("  · {name}: (no report yet)")),
                         }
                     }
                 }
@@ -320,7 +382,7 @@ fn show(cmd: &str) -> Result<(), String> {
         "pending" => format::pending(&response),
         _ => response.to_string(),
     };
-    println!("{text}");
+    out(format!("{text}"));
     Ok(())
 }
 
@@ -374,7 +436,7 @@ fn clip_command(args: &[String]) -> Result<(), String> {
                 client::call(&json!({"cmd": "clip", "action": "history"})).map_err(|e| e.to_string())?;
             let backend = response["backend"].as_str().unwrap_or("?");
             let connected = response["connected_devices"].as_u64().unwrap_or(0);
-            println!("clipboard backend: {backend} · connected devices: {connected}");
+            out(format!("clipboard backend: {backend} · connected devices: {connected}"));
             match response["entries"].as_array() {
                 Some(list) if !list.is_empty() => {
                     for entry in list.iter().rev().take(10) {
@@ -386,7 +448,7 @@ fn clip_command(args: &[String]) -> Result<(), String> {
                         );
                     }
                 }
-                _ => println!("  (empty)"),
+                _ => out(format!("  (empty)")),
             }
             Ok(())
         }
@@ -395,10 +457,6 @@ fn clip_command(args: &[String]) -> Result<(), String> {
                 .into(),
         ),
     }
-}
-
-fn print_usage() {
-    println!("{}", usage());
 }
 
 fn usage() -> String {
@@ -428,6 +486,9 @@ COMMANDS:
     scroll <steps>         Scroll (negative = up)
     move <x> <y>           Move the pointer (--relative for a trackpad)
     power <action>         Host power: off|reboot|sleep|hibernate|lock [--now]
+    procs                  List host processes (F9)
+    kill --pid <n>         Terminate a host process [--force]
+    browse [path]          Browse the upload directory (F9)
     battery                Battery dashboard (host + connected devices)
     notify                 Post a desktop notification: `notify <title> [body]`
     version                Print version and protocol info

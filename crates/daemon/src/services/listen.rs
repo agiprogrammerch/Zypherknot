@@ -317,6 +317,90 @@ async fn handle_peer(
                 let result = run_input(state.input.clone(), command).await;
                 reply_with_result(&out_tx, env.msg_id, result).await?;
             }
+            Payload::ProcListRequest(_) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let rows = tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
+                    .await
+                    .unwrap_or_default();
+                let entries = rows
+                    .into_iter()
+                    .map(|r| zk_core::protocol::ProcEntry {
+                        pid: r.pid,
+                        cmdline: if r.cmdline.is_empty() {
+                            r.name.clone()
+                        } else {
+                            r.cmdline
+                        },
+                        name: r.name,
+                        cpu_percent: 0.0,
+                        mem_percent: 0.0,
+                    })
+                    .collect();
+                send(&out_tx, env.msg_id, Payload::ProcList(zk_core::protocol::ProcList { entries }))
+                    .await?;
+            }
+            Payload::ProcKill(kill) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let pid = kill.pid;
+                let force = kill.force;
+                let grace = crate::services::tasks::DEFAULT_GRACE;
+                let result = tokio::task::spawn_blocking(move || {
+                    if force {
+                        let _ = grace;
+                        crate::services::tasks::send_signal_now(pid, 9)
+                    } else {
+                        crate::services::tasks::terminate(pid, grace).map(|_| ())
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                reply_with_result(&out_tx, env.msg_id, result).await?;
+            }
+            Payload::FsListRequest(req) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let root = state.transfers.upload_dir().to_path_buf();
+                let requested = req.path.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::services::tasks::browse(&root, &requested)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match result {
+                    Ok(rows) => {
+                        let entries = rows
+                            .into_iter()
+                            .map(|r| zk_core::protocol::FsEntry {
+                                name: r.name,
+                                is_dir: r.is_dir,
+                                size: r.size,
+                                modified_ms: r.modified * 1000,
+                            })
+                            .collect();
+                        send(
+                            &out_tx,
+                            env.msg_id,
+                            Payload::FsList(zk_core::protocol::FsList {
+                                path: req.path,
+                                entries,
+                            }),
+                        )
+                        .await?;
+                    }
+                    Err(e) => {
+                        reply_error(&out_tx, env.msg_id, 12, &e).await?;
+                    }
+                }
+            }
             Payload::PowerAction(power) => {
                 // F8: the phone must have shown an explicit confirm (token) --
                 // refuse silently if the session is not paired.

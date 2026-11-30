@@ -189,6 +189,13 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming().take(1) {
                 let stream = stream.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                // Read the request first, like the real daemon does.
+                let mut line = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                reader.read_line(&mut line).unwrap();
                 let mut writer = stream;
                 writer.write_all(b"{\"ok\":true,\"hello\":\"zkd\"}\n").unwrap();
                 writer
