@@ -26,6 +26,8 @@ pub struct LocalApiState {
     pub clipboard: Arc<crate::services::clipboard::ClipboardService>,
     /// Transfer registry (M2).
     pub transfers: Arc<crate::services::transfer::TransferService>,
+    /// Host input backend (M3).
+    pub input: Arc<crate::services::input::HostInput>,
 }
 
 /// Serve the local API until cancelled.
@@ -224,6 +226,84 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 state.connections.send_to(&target, envelope).unwrap_or(false) as usize
             };
             json!({"ok": true, "delivered_to": delivered})
+        }
+        "input" => {
+            // M3: host-side injection for testing/debugging (the phone uses
+            // the same code path over the control plane).
+            let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let args = request.get("args").and_then(Value::as_object);
+            let command = match action {
+                "key" => {
+                    let key = args
+                        .and_then(|a| a.get("key"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0) as i32;
+                    let modifiers: Vec<String> = args
+                        .and_then(|a| a.get("modifiers"))
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    crate::services::input::InputCommand::Key {
+                        key: crate::services::input::KeyCode::from_wire(key),
+                        modifiers,
+                        pressed: true,
+                    }
+                }
+                "type" => {
+                    let text = args
+                        .and_then(|a| a.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    crate::services::input::InputCommand::Text(text)
+                }
+                "click" => {
+                    let button = args
+                        .and_then(|a| a.get("button"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32;
+                    crate::services::input::InputCommand::Button {
+                        button,
+                        pressed: true,
+                        clicks: 1,
+                    }
+                }
+                "scroll" => {
+                    let dy = args
+                        .and_then(|a| a.get("dy"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32;
+                    crate::services::input::InputCommand::Scroll { dx: 0.0, dy }
+                }
+                "move" => {
+                    let x = args.and_then(|a| a.get("x")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let y = args.and_then(|a| a.get("y")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let mode = args
+                        .and_then(|a| a.get("mode"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("absolute");
+                    if mode == "relative" {
+                        crate::services::input::InputCommand::Relative { dx: x, dy: y }
+                    } else {
+                        crate::services::input::InputCommand::Pointer { x, y }
+                    }
+                }
+                other => {
+                    return json!({"ok": false, "error": format!("unknown input action '{other}'")});
+                }
+            };
+            let input = state.input.clone();
+            let backend = state.input.kind().to_string();
+            match tokio::task::spawn_blocking(move || input.execute(command)).await {
+                Ok(Ok(())) => json!({"ok": true, "backend": backend}),
+                Ok(Err(reason)) => json!({"ok": false, "error": reason}),
+                Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
+            }
         }
         "transfers" => {
             // F3: live transfers (both directions).

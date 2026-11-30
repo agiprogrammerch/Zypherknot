@@ -39,6 +39,8 @@ pub struct ListenerState {
     pub clipboard: Arc<ClipboardService>,
     /// Transfer registry (M2).
     pub transfers: Arc<crate::services::transfer::TransferService>,
+    /// Host input backend (M3).
+    pub input: Arc<crate::services::input::HostInput>,
 }
 
 /// Writer half used by the session and by feature pushes.
@@ -247,6 +249,73 @@ async fn handle_peer(
                         reply_error(&out_tx, env.msg_id, 8, &reason).await?;
                     }
                 }
+            }
+            Payload::InputKey(key) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let command = crate::services::input::InputCommand::Key {
+                    key: crate::services::input::KeyCode::from_wire(key.key),
+                    modifiers: key.modifiers.clone(),
+                    pressed: key.pressed,
+                };
+                let input = state.input.clone();
+                let result = run_input(input, command).await;
+                reply_with_result(&out_tx, env.msg_id, result).await?;
+            }
+            Payload::InputChar(c) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let input = state.input.clone();
+                let command = crate::services::input::InputCommand::Text(c.text);
+                let result = run_input(input, command).await;
+                reply_with_result(&out_tx, env.msg_id, result).await?;
+            }
+            Payload::InputPointer(p) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let absolute = p.mode == 1;
+                let x = p.x;
+                let y = p.y;
+                let command = if absolute {
+                    crate::services::input::InputCommand::Pointer { x, y }
+                } else {
+                    crate::services::input::InputCommand::Relative { dx: x, dy: y }
+                };
+                let result = run_input(state.input.clone(), command).await;
+                reply_with_result(&out_tx, env.msg_id, result).await?;
+            }
+            Payload::InputButton(b) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let button = b.button as u32;
+                let pressed = b.pressed;
+                let clicks = b.click_count as u32;
+                let command = crate::services::input::InputCommand::Button {
+                    button,
+                    pressed,
+                    clicks,
+                };
+                let result = run_input(state.input.clone(), command).await;
+                reply_with_result(&out_tx, env.msg_id, result).await?;
+            }
+            Payload::InputScroll(sc) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let dx = sc.dx;
+                let dy = sc.dy;
+                let command = crate::services::input::InputCommand::Scroll { dx, dy };
+                let result = run_input(state.input.clone(), command).await;
+                reply_with_result(&out_tx, env.msg_id, result).await?;
             }
             Payload::Battery(battery) => {
                 // F20: remember the device's latest report for the dashboard.
@@ -467,6 +536,41 @@ async fn send(
     };
     out.send(env).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Run an input command off the async thread (XTEST blocks briefly).
+async fn run_input(
+    input: Arc<crate::services::input::HostInput>,
+    command: crate::services::input::InputCommand,
+) -> Result<(), String> {
+    match tokio::task::spawn_blocking(move || input.execute(command)).await {
+        Ok(result) => result,
+        Err(join_error) => Err(format!("input task failed: {join_error}")),
+    }
+}
+
+/// Reply with the outcome of a host-side action (input, power, tasks).
+async fn reply_with_result(
+    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    in_response_to: u64,
+    result: Result<(), String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match result {
+        Ok(()) => {
+            send(
+                out,
+                in_response_to,
+                Payload::Error(ErrorInfo {
+                    code: 0,
+                    message: "ok".into(),
+                }),
+            )
+            .await
+        }
+        Err(reason) => {
+            reply_error(out, in_response_to, 10, &reason).await
+        }
+    }
 }
 
 /// Queue an error envelope (codes are stable strings for clients to switch on).

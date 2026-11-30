@@ -121,6 +121,70 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        cmd @ ("key" | "type" | "click" | "scroll" | "move") => {
+            // zypherknot key <code> [--mods ctrl,shift] | type <text> | click
+            // | scroll <n> | move <x> <y> [--relative]
+            let positional: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            let action = cmd.to_string();
+            let mut request_args = serde_json::Map::new();
+            match action.as_str() {
+                "key" => {
+                    let code = positional
+                        .first()
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .ok_or("key needs a numeric keycode")?;
+                    request_args.insert("key".into(), json!(code));
+                    if let Some(mods) = flag_value(args, "--mods") {
+                        let list: Vec<String> =
+                            mods.split(',').map(|m| m.trim().to_string()).collect();
+                        request_args.insert("modifiers".into(), json!(list));
+                    }
+                }
+                "type" => {
+                    let text = positional.join(" ");
+                    if text.is_empty() {
+                        return Err("type needs text".into());
+                    }
+                    request_args.insert("text".into(), json!(text));
+                }
+                "click" => {
+                    let button = positional
+                        .first()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    request_args.insert("button".into(), json!(button));
+                }
+                "scroll" => {
+                    let steps = positional
+                        .first()
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .unwrap_or(-3.0);
+                    request_args.insert("dy".into(), json!(steps));
+                }
+                "move" => {
+                    let x = positional.first().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                    let y = positional.get(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                    request_args.insert("x".into(), json!(x));
+                    request_args.insert("y".into(), json!(y));
+                    if args.iter().any(|a| a == "--relative") {
+                        request_args.insert("mode".into(), json!("relative"));
+                    }
+                }
+                _ => {}
+            }
+            let response = client::call(&json!({"cmd": "input", "action": action, "args": request_args}))
+                .map_err(|e| e.to_string())?;
+            match response["ok"].as_bool() {
+                Some(true) => println!("injected via {}", response["backend"].as_str().unwrap_or("?")),
+                _ => return Err(response["error"].as_str().unwrap_or("injection failed").into()),
+            }
+            Ok(())
+        }
         "transfers" => {
             let response =
                 client::call(&json!({"cmd": "transfers"})).map_err(|e| e.to_string())?;
@@ -330,6 +394,11 @@ COMMANDS:
     send <path>            Offer a host file to a paired device (F3)
     transfers              List live file transfers
     url <link>             Hand a web page to paired devices (F4)
+    key <code>             Inject a key (--mods ctrl,shift)
+    type <text>            Type text on the host
+    click [button]         Click (0=left 1=right 2=middle)
+    scroll <steps>         Scroll (negative = up)
+    move <x> <y>           Move the pointer (--relative for a trackpad)
     battery                Battery dashboard (host + connected devices)
     notify                 Post a desktop notification: `notify <title> [body]`
     version                Print version and protocol info

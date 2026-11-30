@@ -56,6 +56,10 @@ impl Supervisor {
             self.config.device_name.clone(),
         )));
 
+        // M3: host input backend (XTEST on X11; unavailable on Wayland hosts).
+        let input = Arc::new(crate::services::input::HostInput::detect());
+        eprintln!("zkd: input backend: {}", input.kind());
+
         // M1: clipboard backend + connection registry.
         let mut clipboard = ClipboardService::detect();
         let announced_caps = hostcaps::announced_caps(clipboard.caps().bits());
@@ -133,6 +137,7 @@ impl Supervisor {
                 connections: connections.clone(),
                 clipboard: clipboard.clone(),
                 transfers: transfers.clone(),
+                input: input.clone(),
             };
             async move {
                 if let Err(e) = listen::run(state).await {
@@ -189,6 +194,7 @@ impl Supervisor {
                 connections: connections.clone(),
                 clipboard: clipboard.clone(),
                 transfers: transfers.clone(),
+                input: input.clone(),
             };
             let socket = self.config.socket_path();
             async move {
