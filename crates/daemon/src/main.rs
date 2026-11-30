@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 
     if verbose {
         eprintln!("zkd: config = {config:?}");
-        eprintln!("zkd: caps = {}", hostcaps::describe());
+        eprintln!("zkd: caps = {}", hostcaps::describe(0));
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

@@ -45,6 +45,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", format::acknowledged(&response));
             Ok(())
         }
+        "clip" => clip_command(args),
         other => Err(format!("unknown command '{other}'\n\n{}", usage())),
     }
 }
@@ -105,6 +106,62 @@ fn require_fp(args: &[String]) -> Result<&str, String> {
         .ok_or_else(|| "this command needs a device fingerprint (see: zypherknot devices)".to_string())
 }
 
+/// `zypherknot clip send <text...>` | `zypherknot clip history` (M1).
+///
+/// `send` puts text on the host clipboard (and pushes it to paired devices);
+/// `history` shows the recent clipboard entries.
+fn clip_command(args: &[String]) -> Result<(), String> {
+    let action = args
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .map(String::as_str);
+
+    match action {
+        Some("send") | Some("set") => {
+            let text: Vec<String> = args
+                .iter()
+                .skip(2)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            if text.is_empty() {
+                return Err("clip send needs text: zypherknot clip send <text...>".into());
+            }
+            let text = text.join(" ");
+            let response = client::call(&json!({"cmd": "clip", "action": "set", "text": text}))
+                .map_err(|e| e.to_string())?;
+            println!("clipboard set (rev {})", response["revision"].as_u64().unwrap_or(0));
+            Ok(())
+        }
+        Some("history") => {
+            let response =
+                client::call(&json!({"cmd": "clip", "action": "history"})).map_err(|e| e.to_string())?;
+            let backend = response["backend"].as_str().unwrap_or("?");
+            let connected = response["connected_devices"].as_u64().unwrap_or(0);
+            println!("clipboard backend: {backend} · connected devices: {connected}");
+            match response["entries"].as_array() {
+                Some(list) if !list.is_empty() => {
+                    for entry in list.iter().rev().take(10) {
+                        println!(
+                            "  rev {:<6} {:<8} {}",
+                            entry["revision"].as_u64().unwrap_or(0),
+                            entry["kind"].as_str().unwrap_or("?"),
+                            "…"
+                        );
+                    }
+                }
+                _ => println!("  (empty)"),
+            }
+            Ok(())
+        }
+        _ => Err(
+            "clip needs an action:\n  zypherknot clip send <text...>\n  zypherknot clip history"
+                .into(),
+        ),
+    }
+}
+
 fn print_usage() {
     println!("{}", usage());
 }
@@ -126,6 +183,7 @@ COMMANDS:
     approve <fingerprint>  Approve a pending pairing
     reject <fingerprint>   Reject a pending pairing
     revoke <fingerprint>   Revoke a paired device (durable)
+    clip                   Host clipboard: `clip send <text>` / `clip history`
     version                Print version and protocol info
     help                   Show this message
 

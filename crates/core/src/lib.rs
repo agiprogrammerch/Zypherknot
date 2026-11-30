@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod caps;
+pub mod clipboard;
 pub mod discovery;
 pub mod identity;
 pub mod pairing;

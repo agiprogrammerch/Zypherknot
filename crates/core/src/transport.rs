@@ -227,6 +227,19 @@ pub struct ControlStream<S> {
     out: Vec<u8>,
 }
 
+/// Reading half of a split control stream.
+pub struct ControlReader<S> {
+    read: tokio::io::ReadHalf<S>,
+    decoder: FrameDecoder,
+}
+
+/// Writing half of a split control stream.
+pub struct StreamWriter<S> {
+    write: tokio::io::WriteHalf<S>,
+    /// Reused send buffer (no per-message allocation churn).
+    out: Vec<u8>,
+}
+
 impl<S> ControlStream<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -238,6 +251,24 @@ where
             decoder: FrameDecoder::new(),
             out: Vec::with_capacity(READ_CHUNK),
         }
+    }
+
+    /// Split into independent reader/writer halves.
+    ///
+    /// The writer half is what feature services (clipboard push, notifications)
+    /// use to reach a device while the reader half owns the session loop.
+    pub fn split(self) -> (ControlReader<S>, StreamWriter<S>) {
+        let (read, write) = tokio::io::split(self.stream);
+        (
+            ControlReader {
+                read,
+                decoder: self.decoder,
+            },
+            StreamWriter {
+                write,
+                out: self.out,
+            },
+        )
     }
 
     /// Encode + frame + flush one envelope.
@@ -297,6 +328,61 @@ where
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
             Err(e) => Err(TransportError::Io(e)),
+        }
+    }
+}
+
+impl<S> ControlReader<S>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    /// Read the next envelope (same EOF semantics as [`ControlStream::recv_envelope`]).
+    pub async fn recv_envelope(&mut self) -> Result<Option<Envelope>, TransportError> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            if let Some(frame) = self.decoder.next_frame()? {
+                let envelope = protocol::decode_envelope(&frame)?;
+                return Ok(Some(envelope));
+            }
+            let mut chunk = [0u8; READ_CHUNK];
+            let read = match self.read.read(&mut chunk).await {
+                Ok(0) => 0,
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => 0,
+                Err(e) => return Err(TransportError::Io(e)),
+                Ok(n) => n,
+            };
+            if read == 0 {
+                if self.decoder.buffered() == 0 {
+                    return Ok(None);
+                }
+                self.decoder.clear();
+                return Err(TransportError::Closed);
+            }
+            self.decoder.feed(&chunk[..read])?;
+        }
+    }
+}
+
+impl<S> StreamWriter<S>
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    /// Encode + frame + flush one envelope.
+    pub async fn send_envelope(&mut self, envelope: &Envelope) -> Result<(), TransportError> {
+        self.out.clear();
+        protocol::encode_envelope(envelope, &mut self.out)?;
+        use tokio::io::AsyncWriteExt;
+        self.write.write_all(&self.out).await?;
+        self.write.flush().await?;
+        Ok(())
+    }
+
+    /// Drain pushed envelopes until the channel closes.
+    pub async fn run_pump(&mut self, mut rx: tokio::sync::mpsc::UnboundedReceiver<Envelope>) {
+        while let Some(envelope) = rx.recv().await {
+            if self.send_envelope(&envelope).await.is_err() {
+                break; // device vanished: the session task cleans up
+            }
         }
     }
 }

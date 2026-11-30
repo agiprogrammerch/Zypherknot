@@ -1,28 +1,28 @@
 //! TLS listener + pairing endpoint.
 //!
-//! One accept loop; each connection runs a small bounded dialog:
+//! One accept loop; each connection runs a bounded dialog:
+//! 1. `PairRequest` → paired/approved ⇒ `PairResult{paired, sas}` and the
+//!    connection is registered in [`Connections`] with a writer pump so
+//!    feature services can push to the device;
+//! 2. protocol mismatch ⇒ refusal;
+//! 3. otherwise a pending session opens and the client gets `PairChallenge`.
 //!
-//! 1. client sends `PairRequest` (name, platform, caps, code, fingerprint);
-//! 2. protocol mismatch → `PairResult{paired: false, reason}`;
-//! 3. fingerprint already paired (or its code matches our open QR offer) →
-//!    `PairResult{paired: true, sas}`, and `Ping` gets a `Pong`;
-//! 4. otherwise a pending session opens and the client gets `PairChallenge`
-//!    (host fingerprint + name). The human approves/rejects from the CLI;
-//!    the client re-sends `PairRequest` and gets the same answer as (3).
-//!
-//! No client auth at the TLS layer (by design — see `zk_core::transport`);
-//! identity is established by pinning on the client side plus this exchange.
+//! All outbound traffic (session replies *and* feature pushes) flows through
+//! one writer task per connection, fed by a single unbounded channel.
 
 use std::sync::Arc;
 
+use tokio::sync::mpsc::UnboundedSender;
+use zk_core::clipboard::{ClipPayload, ClipReject};
 use zk_core::identity::sas_token;
 use zk_core::protocol::{
-    Envelope, ErrorInfo, Kind, PairChallenge, PairRequest, PairResult, Payload, Pong,
+    ClipPush, Envelope, ErrorInfo, Kind, PairChallenge, PairRequest, PairResult, Payload, Pong,
 };
 use zk_core::transport::{server_config, ControlStream};
 
-use crate::hostcaps::announced_caps;
+use crate::connections::{channel, Connection, Connections};
 use crate::pairing_manager::{PairOutcome, PairingManager};
+use crate::services::clipboard::ClipboardService;
 
 /// Shared daemon state for the listener.
 #[derive(Clone)]
@@ -33,7 +33,13 @@ pub struct ListenerState {
     pub identity: Arc<zk_core::identity::Identity>,
     /// Pairing state (offer + pending sessions + durable store).
     pub pairing: Arc<tokio::sync::Mutex<PairingManager>>,
+    /// Live device connections (for feature pushes).
+    pub connections: Arc<Connections>,
+    /// Clipboard service (M1).
+    pub clipboard: Arc<ClipboardService>,
 }
+
+/// Writer half used by the session and by feature pushes.
 
 /// Accept loop: runs until the task is cancelled.
 pub async fn run(state: ListenerState) -> std::io::Result<()> {
@@ -48,11 +54,10 @@ pub async fn run(state: ListenerState) -> std::io::Result<()> {
         tokio::spawn(async move {
             match acceptor.accept(tcp).await {
                 Ok(tls) => {
-                    let mut stream = ControlStream::new(tls);
-                    if let Err(e) = handle_peer(&mut stream, &state).await {
+                    let stream = ControlStream::new(tls);
+                    if let Err(e) = handle_peer(stream, &state).await {
                         eprintln!("zkd: session with {peer} ended: {e}");
                     }
-                    let _ = stream.close().await;
                 }
                 Err(e) => eprintln!("zkd: tls handshake failed from {peer}: {e}"),
             }
@@ -66,85 +71,115 @@ impl ListenerState {
     }
 }
 
-type PeerStream = ControlStream<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
+/// Unregisters a connection when the session task ends (any exit path).
+struct RegistrationGuard<'a> {
+    connections: &'a Connections,
+    fingerprint: Option<String>,
+}
+
+impl<'a> RegistrationGuard<'a> {
+    fn new(connections: &'a Connections) -> Self {
+        Self {
+            connections,
+            fingerprint: None,
+        }
+    }
+
+    fn set(&mut self, fingerprint: String) {
+        self.fingerprint = Some(fingerprint);
+    }
+}
+
+impl Drop for RegistrationGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(fp) = &self.fingerprint {
+            self.connections.unregister(fp);
+        }
+    }
+}
 
 /// One peer's dialog. Loops until the peer closes.
 async fn handle_peer(
-    stream: &mut PeerStream,
+    stream: ControlStream<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
     state: &ListenerState,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut reader, writer) = stream.split();
+
+    // One channel serves both session replies and feature pushes.
+    let (out_tx, out_rx) = channel();
+    let mut session = SessionState::default();
+    let mut guard = RegistrationGuard::new(&state.connections);
+
+    tokio::spawn(async move {
+        let mut writer = writer;
+        writer.run_pump(out_rx).await;
+    });
+
     loop {
-        let env = match stream.recv_envelope().await? {
+        let env = match reader.recv_envelope().await? {
             Some(env) => env,
             None => return Ok(()), // clean close
         };
         let Some(payload) = env.payload else {
-            reply_error(stream, env.msg_id, 1, "empty envelope").await?;
+            reply_error(&out_tx, env.msg_id, 1, "empty envelope").await?;
             continue;
         };
         match payload {
             Payload::PairRequest(request) => {
-                handle_pair_request(stream, env.msg_id, request, state).await?;
+                handle_pair_request(&out_tx, env.msg_id, request, state, &mut session, &mut guard)
+                    .await?;
             }
             Payload::Ping(ping) => {
-                // Liveness probe: answer before and after pairing.
-                send(
-                    stream,
-                    env.msg_id,
-                    Payload::Pong(Pong {
-                        nonce: ping.nonce,
-                    }),
-                )
-                .await?;
+                send(&out_tx, env.msg_id, Payload::Pong(Pong { nonce: ping.nonce })).await?;
+            }
+            Payload::ClipPush(push) => {
+                handle_clip_push(&out_tx, env.msg_id, push, state, &session).await?;
+            }
+            Payload::ClipPullRequest(pull) => {
+                let history = state.clipboard.history_wire(pull.max_items.max(0) as usize);
+                send(&out_tx, env.msg_id, Payload::ClipHistory(history)).await?;
             }
             other => {
                 let _ = other;
-                reply_error(stream, env.msg_id, 2, "unsupported message").await?;
+                reply_error(&out_tx, env.msg_id, 2, "unsupported message").await?;
             }
         }
     }
 }
 
-/// Handle (or re-handle) a pair request.
+/// Per-connection session state.
+#[derive(Default)]
+struct SessionState {
+    /// Fingerprint once paired; later feature traffic rides this session.
+    paired_fingerprint: Option<String>,
+}
+
+/// Handle (or re-handle) a pair request, registering the connection on success.
 async fn handle_pair_request(
-    stream: &mut PeerStream,
+    out: &UnboundedSender<zk_core::protocol::Envelope>,
     msg_id: u64,
     request: PairRequest,
     state: &ListenerState,
+    session: &mut SessionState,
+    guard: &mut RegistrationGuard<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let client_fp = request.client_fingerprint.trim().to_string();
     if client_fp.is_empty() {
-        send(
-            stream,
-            msg_id,
-            Payload::PairResult(PairResult {
-                paired: false,
-                device_id: 0,
-                peer_caps: 0,
-                peer_name: String::new(),
-                reason: "pair request missing client fingerprint".into(),
-                sas: String::new(),
-            }),
-        )
+        send(out, msg_id, Payload::PairResult(pair_refusal(
+            "pair request missing client fingerprint",
+        )))
         .await?;
         return Ok(());
     }
 
     if request.protocol_version as u16 != zk_core::PROTOCOL_VERSION {
         send(
-            stream,
+            out,
             msg_id,
-            Payload::PairResult(PairResult {
-                paired: false,
-                device_id: 0,
-                peer_caps: 0,
-                peer_name: String::new(),
-                reason: format!(
-                    "protocol mismatch: host speaks {}, client {}",
-                    zk_core::PROTOCOL_VERSION, request.protocol_version
-                ),
-                sas: String::new(),
-            }),
+            Payload::PairResult(pair_refusal(&format!(
+                "protocol mismatch: host speaks {}, client {}",
+                zk_core::PROTOCOL_VERSION, request.protocol_version
+            ))),
         )
         .await?;
         return Ok(());
@@ -169,35 +204,97 @@ async fn handle_pair_request(
                 let _ = state.pairing.lock().await.store_touch(&client_fp);
             }
             send(
-                stream,
+                out,
                 msg_id,
                 Payload::PairResult(PairResult {
                     paired: true,
                     device_id: request.device_id,
-                    peer_caps: announced_caps().bits(),
+                    peer_caps: state.clipboard.caps().bits(),
                     peer_name: request.device_name.clone(),
                     reason: String::new(),
                     sas,
                 }),
             )
             .await?;
+
+            // Register so feature services can push to this device.
+            let connection = Connection {
+                fingerprint: client_fp.clone(),
+                name: request.device_name.clone(),
+                tx: out.clone(),
+            };
+            if state.connections.register(connection) {
+                session.paired_fingerprint = Some(client_fp.clone());
+                guard.set(client_fp);
+            }
         }
         PairOutcome::NeedsApproval => {
             let host_fingerprint = state.pairing.lock().await.fingerprint().to_string();
             let host_name = state.pairing.lock().await.host_name().to_string();
             send(
-                stream,
+                out,
                 msg_id,
                 Payload::PairChallenge(PairChallenge {
                     host_fingerprint,
                     host_name,
-                    host_caps: announced_caps().bits(),
+                    host_caps: state.clipboard.caps().bits(),
                 }),
             )
             .await?;
         }
     }
     Ok(())
+}
+
+/// Device → host clipboard: set the host clipboard, record, ack with the revision.
+async fn handle_clip_push(
+    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    msg_id: u64,
+    push: ClipPush,
+    state: &ListenerState,
+    session: &SessionState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if session.paired_fingerprint.is_none() {
+        reply_error(out, msg_id, 3, "not paired").await?;
+        return Ok(());
+    }
+    let payload = match ClipPayload::from_wire(&push) {
+        Ok(payload) => payload,
+        Err(ClipReject::ImageTooLarge { bytes }) => {
+            reply_error(out, msg_id, 4, &format!("image too large: {bytes} B")).await?;
+            return Ok(());
+        }
+        Err(ClipReject::Unsupported) => {
+            reply_error(out, msg_id, 5, "unsupported clipboard payload").await?;
+            return Ok(());
+        }
+    };
+
+    if let Err(reason) = state.clipboard.set_local(&payload) {
+        reply_error(out, msg_id, 6, &reason).await?;
+        return Ok(());
+    }
+    let entry = state.clipboard.record(&payload, push.revision);
+    send(
+        out,
+        msg_id,
+        Payload::ClipEvent(zk_core::protocol::ClipEvent {
+            revision: entry.revision,
+        }),
+    )
+    .await
+}
+
+/// A refusal pair result with a reason.
+fn pair_refusal(reason: &str) -> PairResult {
+    PairResult {
+        paired: false,
+        device_id: 0,
+        peer_caps: 0,
+        peer_name: String::new(),
+        reason: reason.to_string(),
+        sas: String::new(),
+    }
 }
 
 /// Platform token for logs and the store.
@@ -210,9 +307,9 @@ fn platform_token(platform: Option<&zk_core::protocol::Platform>) -> String {
     }
 }
 
-/// Send one envelope.
+/// Queue one envelope for the writer pump.
 async fn send(
-    stream: &mut PeerStream,
+    out: &UnboundedSender<zk_core::protocol::Envelope>,
     in_response_to: u64,
     payload: Payload,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -222,19 +319,19 @@ async fn send(
         sent_at_ms: zk_core::protocol::now_ms(),
         payload: Some(payload),
     };
-    stream.send_envelope(&env).await?;
+    out.send(env).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-/// Send an error envelope (codes are stable strings for clients to switch on).
+/// Queue an error envelope (codes are stable strings for clients to switch on).
 async fn reply_error(
-    stream: &mut PeerStream,
+    out: &UnboundedSender<zk_core::protocol::Envelope>,
     in_response_to: u64,
     code: u32,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     send(
-        stream,
+        out,
         in_response_to,
         Payload::Error(ErrorInfo {
             code,

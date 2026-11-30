@@ -20,6 +20,10 @@ pub struct LocalApiState {
     pub listen_port: u16,
     pub identity: Arc<zk_core::identity::Identity>,
     pub pairing: Arc<tokio::sync::Mutex<PairingManager>>,
+    /// Live device connections.
+    pub connections: Arc<crate::connections::Connections>,
+    /// Clipboard service.
+    pub clipboard: Arc<crate::services::clipboard::ClipboardService>,
 }
 
 /// Serve the local API until cancelled.
@@ -82,8 +86,9 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
             "ok": true,
             "session": zk_core::discovery::detect_session().as_str(),
             "platform": hostcaps::platform_caps().names(),
-            "announced": hostcaps::announced_caps().names(),
-            "describe": hostcaps::describe(),
+            "announced": hostcaps::announced_caps(state.clipboard.caps().bits()).names(),
+            "clipboard_backend": state.clipboard.kind(),
+            "connected_devices": state.connections.len(),
         }),
         "offer" => {
             let mut pairing = state.pairing.lock().await;
@@ -157,7 +162,68 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": e.to_string()}),
             }
         }
+        "clip" => {
+            // Device-side clipboard directions from the CLI:
+            //   {"cmd":"clip","action":"set","text":"..."}  -> set host clipboard
+            //   {"cmd":"clip","action":"history"}           -> last N entries
+            let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+            match action {
+                "set" => {
+                    let payload = match request.get("text").and_then(Value::as_str) {
+                        Some(text) => zk_core::clipboard::ClipPayload::Text(text.to_string()),
+                        None => {
+                            return json!({"ok": false, "error": "clip set needs 'text'"});
+                        }
+                    };
+                    match state.clipboard.set_local(&payload) {
+                        Ok(()) => {
+                            let entry = state.clipboard.record(&payload, 0);
+                            json!({"ok": true, "revision": entry.revision,
+                                   "pushed_to": state.connections.send_all(clip_event(entry.revision))})
+                        }
+                        Err(reason) => json!({"ok": false, "error": reason}),
+                    }
+                }
+                "history" => {
+                    let max = request.get("max").and_then(Value::as_u64).unwrap_or(50) as usize;
+                    use zk_core::protocol::zypherknot::control::v1::clip_entry::Payload as Kind;
+                    let wire = state.clipboard.history_wire(max);
+                    let items: Vec<Value> = wire
+                        .entries
+                        .iter()
+                        .map(|e| json!({
+                            "revision": e.revision,
+                            "timestamp_ms": e.timestamp_ms,
+                            "kind": match e.payload {
+                                Some(Kind::Text(_)) => "text",
+                                Some(Kind::Image(_)) => "image",
+                                None => "unknown",
+                            },
+                        }))
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "backend": state.clipboard.kind(),
+                        "connected_devices": state.connections.len(),
+                        "entries": items,
+                    })
+                }
+                other => json!({"ok": false, "error": format!("unknown clip action '{other}'")}),
+            }
+        }
         other => json!({"ok": false, "error": format!("unknown command '{other}'")}),
+    }
+}
+
+/// Envelope announcing a clipboard revision to connected devices.
+fn clip_event(revision: u32) -> zk_core::protocol::Envelope {
+    zk_core::protocol::Envelope {
+        msg_id: revision as u64,
+        kind: zk_core::protocol::Kind::Event as i32,
+        sent_at_ms: crate::services::clipboard::clipip_now_ms(),
+        payload: Some(zk_core::protocol::Payload::ClipEvent(
+            zk_core::protocol::ClipEvent { revision },
+        )),
     }
 }
 
@@ -180,7 +246,7 @@ async fn status_response(state: &LocalApiState) -> Value {
         "fingerprint": state.identity.fingerprint(),
         "listen_port": state.listen_port,
         "session": zk_core::discovery::detect_session().as_str(),
-        "caps": hostcaps::announced_caps().names(),
+        "caps": hostcaps::announced_caps(state.clipboard.caps().bits()).names(),
         "paired_devices": devices,
         "pending_pairings": pending,
     })

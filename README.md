@@ -79,6 +79,8 @@ zypherknot pending                     # pairings awaiting your approval
 zypherknot approve <fingerprint>       # approve after comparing code + authenticator
 zypherknot devices                     # list paired devices
 zypherknot revoke <fingerprint>        # durable revocation
+    zypherknot clip send <text>            # set the host clipboard (+ push to devices)
+    zypherknot clip history                # recent clipboard entries
 ```
 
 The QR code doubles as the out-of-band check: a client presenting the matching
@@ -88,12 +90,18 @@ string must be compared and approved from the CLI. Every command accepts
 sharing `:5353` with avahi/systemd-resolved/kdeconnectd (`SO_REUSEADDR` +
 `SO_REUSEPORT` with fallback).
 
+Clipboard (F1) is live: `zkd` watches the X11 clipboard (XFIXES) and pushes
+changes to paired devices, and accepts device pushes by taking selection
+ownership so ordinary apps can read them (`ZKD_CLIP_TRACE=1` traces the
+handshake). Wayland sessions without XWayland report `unavailable` honestly
+rather than pretending (wlroots data-control lands later).
+
 ## Roadmap (milestones from the blueprint)
 
 | Phase | Focus | Status |
 |---|---|---|
 | M0 | Skeleton: repo, proto schema, identity, mDNS discovery, TLS control plane, QR pairing + SAS confirm | **done** |
-| M1 | Core sync: clipboard, notification mirroring, find-device, battery | planned |
+| M1 | Core sync: clipboard **(F1 done)**, notification mirroring (F2), find-device (F19), battery (F20) | **in progress** |
 | M2 | Files + browser handoff + quick actions | planned |
 | M3 | Control: touchpad/keyboard, presentation, smart buttons, power, tasks, calls | planned |
 | M4 | Media: webcam, virtual mic, wireless speaker, screen mirroring | planned |

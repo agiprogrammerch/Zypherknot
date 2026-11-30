@@ -10,9 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::Config;
+use crate::connections::Connections;
 use crate::hostcaps;
 use crate::pairing_manager::PairingManager;
 use crate::services::announce;
+use crate::services::clipboard::{self, ClipboardService};
 use crate::services::listen::{self, ListenerState};
 use crate::services::localapi::{self, LocalApiState};
 
@@ -54,12 +56,56 @@ impl Supervisor {
             self.config.device_name.clone(),
         )));
 
+        // M1: clipboard backend + connection registry.
+        let mut clipboard = ClipboardService::detect();
+        let announced_caps = hostcaps::announced_caps(clipboard.caps().bits());
+        let clipboard_watch = clipboard.take_watch();
+        let clipboard = Arc::new(clipboard);
+        let connections = Arc::new(Connections::new());
+        eprintln!("zkd: clipboard backend: {}", clipboard.kind());
+
+        // Watch bridge: blocking X11 thread -> async push to paired devices.
+        let clipboard_push = clipboard.clone();
+        let connections_push = connections.clone();
+        let watch_task = tokio::spawn(async move {
+            let Some(watch_rx) = clipboard_watch else {
+                return;
+            };
+            let (bridge_tx, mut bridge_rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                while let Ok(payload) = watch_rx.recv() {
+                    if bridge_tx.send(payload).is_err() {
+                        break;
+                    }
+                }
+            });
+            while let Some(payload) = bridge_rx.recv().await {
+                let entry = clipboard_push.record_local(&payload);
+                let envelope = zk_core::protocol::Envelope {
+                    msg_id: entry.revision as u64,
+                    kind: zk_core::protocol::Kind::Event as i32,
+                    sent_at_ms: clipboard::clipip_now_ms(),
+                    payload: Some(zk_core::protocol::Payload::ClipPush(
+                        payload.to_wire(entry.revision),
+                    )),
+                };
+                let delivered = connections_push.send_all(envelope);
+                if delivered > 0 {
+                    eprintln!(
+                        "zkd: clipboard -> {delivered} device(s) (rev {}, {} B)",
+                        entry.revision,
+                        payload.approx_bytes()
+                    );
+                }
+            }
+        });
+
         // --- services -------------------------------------------------------
         let announce_packet = announce::announce_packet(
             &self.config.device_name,
             &self.config.device_name,
             port,
-            hostcaps::announced_caps().bits(),
+            announced_caps.bits(),
             zk_core::discovery::detect_session().as_str(),
             local_ip(),
         );
@@ -78,6 +124,8 @@ impl Supervisor {
                 listen_port: port,
                 identity: self.identity.clone(),
                 pairing: pairing.clone(),
+                connections: connections.clone(),
+                clipboard: clipboard.clone(),
             };
             async move {
                 if let Err(e) = listen::run(state).await {
@@ -91,6 +139,8 @@ impl Supervisor {
                 listen_port: port,
                 identity: self.identity.clone(),
                 pairing: pairing.clone(),
+                connections: connections.clone(),
+                clipboard: clipboard.clone(),
             };
             let socket = self.config.socket_path();
             async move {
@@ -135,6 +185,7 @@ impl Supervisor {
         listener.abort();
         local_api.abort();
         ticker.abort();
+        watch_task.abort();
         let _ = std::fs::remove_file(self.config.socket_path());
         Ok(())
     }

@@ -4,6 +4,7 @@
 //! The binary in `main.rs` is a thin wrapper over this crate.
 
 pub mod config;
+pub mod connections;
 pub mod hostcaps;
 pub mod pairing_manager;
 pub mod services;

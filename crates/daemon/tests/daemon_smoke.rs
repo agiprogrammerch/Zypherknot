@@ -236,6 +236,107 @@ async fn daemon_boot_pair_and_status() {
         other => panic!("expected refusal, got {other:?}"),
     }
 
+    // --- M1: clipboard push over the paired session ----------------------
+    let tcp2 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls2 = connector
+        .connect(server_name().unwrap(), tcp2)
+        .await
+        .unwrap();
+    let mut clip_stream = ControlStream::new(tls2);
+    clip_stream
+        .send_envelope(&zk_core::protocol::request(
+            4,
+            Payload::PairRequest(PairRequest {
+                device_name: "clip-phone".into(),
+                platform: None,
+                protocol_version: 1,
+                caps: 0,
+                pairing_code: code.to_string(),
+                device_id: 88,
+                client_fingerprint: Identity::generate().unwrap().fingerprint().to_string(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let paired2 = clip_stream.recv_envelope().await.unwrap().unwrap();
+    match paired2.payload {
+        Some(Payload::PairResult(r)) => assert!(r.paired, "{r:?}"),
+        other => panic!("expected pair result, got {other:?}"),
+    }
+
+    // Unpaired feature traffic is refused (fresh connection, no pairing yet).
+    let tcp4 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls4 = connector
+        .connect(server_name().unwrap(), tcp4)
+        .await
+        .unwrap();
+    let mut stranger = ControlStream::new(tls4);
+    stranger
+        .send_envelope(&zk_core::protocol::request(
+            5,
+            Payload::ClipPush(zk_core::protocol::ClipPush {
+                payload: Some(zk_core::protocol::clip_push::Payload::Text(
+                    "sneaky".into(),
+                )),
+                revision: 1,
+                ttl_ms: 0,
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused2 = stranger.recv_envelope().await.unwrap().unwrap();
+    match refused2.payload {
+        Some(Payload::Error(info)) => assert_eq!(info.code, 3, "must be 'not paired'"),
+        other => panic!("expected not-paired refusal, got {other:?}"),
+    }
+
+    // Paired clipboard push: with an X backend the host accepts + acks with the
+    // revision; without one the host answers with error code 6 (both honest).
+    clip_stream
+        .send_envelope(&zk_core::protocol::request(
+            6,
+            Payload::ClipPush(zk_core::protocol::ClipPush {
+                payload: Some(zk_core::protocol::clip_push::Payload::Text(
+                    "clipboard from device".into(),
+                )),
+                revision: 41,
+                ttl_ms: 0,
+            }),
+        ))
+        .await
+        .unwrap();
+    let caps_response = api(&socket, serde_json::json!({"cmd": "caps"})).await;
+    let has_backend = caps_response["announced"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "clipboard"));
+    let ack = clip_stream.recv_envelope().await.unwrap().unwrap();
+    match ack.payload {
+        Some(Payload::ClipEvent(e)) => {
+            assert!(has_backend, "a clip ack implies a clipboard backend");
+            assert_eq!(e.revision, 41);
+        }
+        Some(Payload::Error(info)) => {
+            assert_eq!(info.code, 6, "no-backend path must report code 6");
+            assert!(!has_backend, "backend should have accepted the push");
+        }
+        other => panic!("expected clip ack, got {other:?}"),
+    }
+
+    // Host-side history saw the payload when the backend worked.
+    let history = api(
+        &socket,
+        serde_json::json!({"cmd": "clip", "action": "history"}),
+    )
+    .await;
+    if has_backend {
+        assert!(
+            history["entries"]
+                .as_array()
+                .is_some_and(|e| !e.is_empty()),
+            "host history should record the pushed clipboard"
+        );
+    }
+
     handle.abort();
     let _ = std::fs::remove_file(&socket);
 }

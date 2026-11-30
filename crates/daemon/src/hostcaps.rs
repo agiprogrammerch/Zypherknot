@@ -12,9 +12,10 @@
 use zk_core::caps::{CapSet, Caps};
 use zk_core::discovery::{detect_session, SessionKind};
 
-/// Caps currently wired in the daemon (M0.7: none of F1–F24 yet — pairing
-/// infrastructure only). Each milestone ticks its features off here.
-pub const IMPLEMENTED: &[Caps] = &[];
+/// Caps currently wired in the daemon. Each milestone ticks features off here;
+/// `announced_caps()` further intersects with what the runtime detected
+/// (e.g. clipboard needs a working backend), so we never over-promise.
+pub const IMPLEMENTED: &[Caps] = &[Caps::Clipboard];
 
 /// Platform ceiling for this machine (independent of what's wired).
 pub fn platform_caps() -> CapSet {
@@ -32,9 +33,12 @@ pub fn platform_caps() -> CapSet {
     }
 }
 
-/// What we actually announce today.
-pub fn announced_caps() -> CapSet {
-    CapSet::from_bits(platform_caps().bits() & implemented_bits())
+/// What we actually announce today, intersected with what the host can do.
+///
+/// `available` carries the feature sets the runtime actually wired up (e.g.
+/// clipboard is only announced when a backend exists).
+pub fn announced_caps(available_bits: u64) -> CapSet {
+    CapSet::from_bits(platform_caps().bits() & implemented_bits() & available_bits)
 }
 
 /// Bit set of `IMPLEMENTED`.
@@ -43,11 +47,11 @@ fn implemented_bits() -> u64 {
 }
 
 /// Human summary for logs / CLI status.
-pub fn describe() -> String {
+pub fn describe(available_bits: u64) -> String {
     format!(
         "session={} platform=[{}] announced=[{}]",
         detect_session().as_str(),
         platform_caps().names().join(","),
-        announced_caps().names().join(","),
+        announced_caps(available_bits).names().join(","),
     )
 }

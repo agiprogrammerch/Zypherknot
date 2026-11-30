@@ -28,6 +28,8 @@ tokio = { version = "1", default-features = false, features = [
 tokio-rustls = "0.26"
 # mDNS must share :5353 with avahi/systemd-resolved (SO_REUSEADDR/SO_REUSEPORT).
 socket2 = { version = "0.5", features = ["all"] }
+# X11 clipboard (M1.1): XFIXES watch + selection ownership.
+x11-dl = "2.21"
 
 [dev-dependencies]
 tempfile = "3"
