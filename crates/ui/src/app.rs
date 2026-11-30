@@ -30,6 +30,25 @@ impl Shared {
         }
     }
 
+    /// Human label for the current theme mode.
+    fn theme_label(&self) -> &'static str {
+        match self.theme_choice().as_str() {
+            "light" => "Light",
+            "dark" => "Dark",
+            _ => "Auto (system)",
+        }
+    }
+
+    /// Current theme choice ("auto", "light", "dark").
+    fn theme_choice(&self) -> String {
+        std::env::var("VISHWA_THEME").unwrap_or_else(|_| "auto".into())
+    }
+
+    /// Accent color name.
+    fn accent(&self) -> String {
+        std::env::var("VISHWA_ACCENT").unwrap_or_else(|_| "blue".into())
+    }
+
     /// Register a page container for later refreshes.
     pub fn bind_page(&self, name: &str, container: gtk::Box) {
         self.pages.borrow_mut().insert(name.to_string(), container);

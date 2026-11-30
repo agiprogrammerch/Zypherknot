@@ -22,6 +22,15 @@ fn main() {
         .application_id("app.zypherknot.Client")
         .build();
 
+    // F24: follow the saved theme choice (adw handles dark/light switching).
+    let theme = std::env::var("VISHWA_THEME").unwrap_or_else(|_| "auto".into());
+    let style = adw::StyleManager::default();
+    match theme.as_str() {
+        "light" => style.set_color_scheme(adw::ColorScheme::ForceLight),
+        "dark" => style.set_color_scheme(adw::ColorScheme::PreferDark),
+        _ => style.set_color_scheme(adw::ColorScheme::Default),
+    }
+
     application.connect_activate(move |app| {
         let shared = std::rc::Rc::new(app::Shared::new());
         let window = build_window(app, &shared);
