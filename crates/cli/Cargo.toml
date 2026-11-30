@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Zypherknot CLI (ships as /usr/bin/zypherknot, talks to zkd over the local UDS)"
+description = "Zypherknot CLI (talks to zkd over the local Unix socket)"
 
 [[bin]]
 name = "zypherknot"
@@ -13,3 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 zk-core = { path = "../core" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

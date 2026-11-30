@@ -117,7 +117,7 @@ impl Supervisor {
         let paired = pairing.lock().await.store().devices().iter().filter(|d| !d.revoked).count();
         if paired == 0 {
             eprintln!(
-                "zkd: no devices paired. Run `zypherknot pair offer` and scan the URI on your phone."
+                "zkd: no devices paired. Run `zypherknot pair` and scan the URI on your phone."
             );
         } else {
             eprintln!("zkd: {paired} paired device(s) restored");

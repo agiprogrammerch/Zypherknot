@@ -71,14 +71,22 @@ Release profile (used for packaging): `lto = true`, `codegen-units = 1`,
 ## Pairing (M0)
 
 ```sh
-zkd &                                  # daemon announces via mDNS
-printf '{"cmd":"offer"}\n' | socat - UNIX-CONNECT:$XDG_STATE_HOME/zypherknot/zypherknot.sock
-# -> URI "zypherknot://pair?h=...&p=47891&fp=...&c=123456" (scan or paste in the app)
+systemctl --user start zypherknotd     # or: zkd
+zypherknot pair                        # prints the pairing URI + 6-digit code
+# open zypherknot://pair?... on the phone (scan QR / paste link)
+zypherknot status                      # daemon, session, paired devices
+zypherknot pending                     # pairings awaiting your approval
+zypherknot approve <fingerprint>       # approve after comparing code + authenticator
+zypherknot devices                     # list paired devices
+zypherknot revoke <fingerprint>        # durable revocation
 ```
 
 The QR code doubles as the out-of-band check: a client presenting the matching
 6-digit code pairs automatically; without it, the code + short authentication
-string must be confirmed from the CLI (`{"cmd":"approve","fp":"..."}`).
+string must be compared and approved from the CLI. Every command accepts
+`--json` for scripting, and `zkd` announces itself over mDNS — cooperatively
+sharing `:5353` with avahi/systemd-resolved/kdeconnectd (`SO_REUSEADDR` +
+`SO_REUSEPORT` with fallback).
 
 ## Roadmap (milestones from the blueprint)
 
