@@ -28,7 +28,12 @@ fn main() -> ExitCode {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<u16>().ok());
     let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
-    let config = config::Config::resolve(port);
+    let data_port = args
+        .iter()
+        .position(|a| a == "--data-port")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u16>().ok());
+    let config = config::Config::resolve(port, data_port);
 
     if verbose {
         eprintln!("zkd: config = {config:?}");
@@ -65,10 +70,11 @@ fn print_usage() {
         "zkd — Zypherknot host daemon
 
 USAGE:
-    zkd [--port <47891>] [-v|--verbose]
+    zkd [--port <47891>] [--data-port <47892>] [-v|--verbose]
 
 OPTIONS:
     --port <port>    control-plane listen port (env ZKD_PORT)
+    --data-port <p>  file data-plane port (env ZKD_DATA_PORT)
     -v, --verbose    log config and capabilities at startup
         version      print version and exit
         help         print this message

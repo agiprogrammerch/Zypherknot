@@ -6,7 +6,7 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 
-use zk_core::discovery::{DEFAULT_CONTROL_PORT, MDNS_GROUP, MDNS_PORT};
+use zk_core::discovery::{DEFAULT_CONTROL_PORT, DEFAULT_DATA_PORT, MDNS_GROUP, MDNS_PORT};
 
 /// Resolved daemon configuration.
 #[derive(Debug, Clone)]
@@ -23,11 +23,15 @@ pub struct Config {
     pub device_name: String,
     /// Announce interval (half of the 120s mDNS TTL).
     pub announce_interval: std::time::Duration,
+    /// Data-plane listen port (file streams; separate from control).
+    pub data_port: u16,
+    /// Upload directory for verified incoming files.
+    pub transfer_dir: PathBuf,
 }
 
 impl Config {
     /// Resolve config from env + overrides.
-    pub fn resolve(listen_override: Option<u16>) -> Self {
+    pub fn resolve(listen_override: Option<u16>, data_override: Option<u16>) -> Self {
         let state_dir = state_home();
         let identity_dir = state_dir.join("identity");
         let device_name = std::env::var("ZKD_NAME").unwrap_or_else(|_| hostname());
@@ -42,6 +46,8 @@ impl Config {
             identity_dir,
             device_name,
             announce_interval: std::time::Duration::from_secs(60),
+            data_port: data_override.unwrap_or(DEFAULT_DATA_PORT),
+            transfer_dir: crate::services::transfer::default_upload_dir(),
         }
     }
 

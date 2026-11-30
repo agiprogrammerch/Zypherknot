@@ -37,6 +37,8 @@ pub struct ListenerState {
     pub connections: Arc<Connections>,
     /// Clipboard service (M1).
     pub clipboard: Arc<ClipboardService>,
+    /// Transfer registry (M2).
+    pub transfers: Arc<crate::services::transfer::TransferService>,
 }
 
 /// Writer half used by the session and by feature pushes.
@@ -138,6 +140,89 @@ async fn handle_peer(
             Payload::ClipPullRequest(pull) => {
                 let history = state.clipboard.history_wire(pull.max_items.max(0) as usize);
                 send(&out_tx, env.msg_id, Payload::ClipHistory(history)).await?;
+            }
+            Payload::BrowserHandoff(handoff) => {
+                // F4: a device handed us a page -> open it in the desktop browser.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                if !crate::services::browser::is_supported_url(&handoff.url) {
+                    send(
+                        &out_tx,
+                        env.msg_id,
+                        Payload::Error(zk_core::protocol::ErrorInfo {
+                            code: 9,
+                            message: "only http(s) urls are handed off".into(),
+                        }),
+                    )
+                    .await?;
+                    continue;
+                }
+                crate::services::browser::open_on_desktop(&handoff.url);
+                send(
+                    &out_tx,
+                    env.msg_id,
+                    Payload::Error(zk_core::protocol::ErrorInfo {
+                        code: 0,
+                        message: "opened on desktop".into(),
+                    }),
+                )
+                .await?;
+            }
+            Payload::FileOffer(offer) => {
+                // F3: device offers a file -> create the transfer, accept it, and
+                // tell the desktop (F2) it's coming.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let fingerprint = session_fingerprint(&session);
+                let transfer = state.transfers.offer_incoming(
+                    &offer.name,
+                    &offer.mime,
+                    offer.size,
+                    &String::from_utf8_lossy(&offer.sha256),
+                    &fingerprint,
+                );
+                match transfer {
+                    Ok(transfer) => {
+                        send(
+                            &out_tx,
+                            env.msg_id,
+                            Payload::FileResponse(zk_core::protocol::FileResponse {
+                                accepted: true,
+                                reason: String::new(),
+                                transfer_id: transfer.id,
+                            }),
+                        )
+                        .await?;
+                        crate::services::notifications::post_to_desktop(
+                            &crate::services::notifications::DesktopNotification {
+                                summary: "Incoming file".into(),
+                                body: format!(
+                                    "{} ({} B) — connect to the data plane to send it",
+                                    offer.name, offer.size
+                                ),
+                                actions: Vec::new(),
+                            },
+                        )
+                        .await
+                        .ok();
+                    }
+                    Err(reason) => {
+                        send(
+                            &out_tx,
+                            env.msg_id,
+                            Payload::FileResponse(zk_core::protocol::FileResponse {
+                                accepted: false,
+                                reason,
+                                transfer_id: String::new(),
+                            }),
+                        )
+                        .await?;
+                    }
+                }
             }
             Payload::NotifPush(push) => {
                 // F2: mirror the device notification to the desktop.

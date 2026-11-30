@@ -24,6 +24,8 @@ pub struct LocalApiState {
     pub connections: Arc<crate::connections::Connections>,
     /// Clipboard service.
     pub clipboard: Arc<crate::services::clipboard::ClipboardService>,
+    /// Transfer registry (M2).
+    pub transfers: Arc<crate::services::transfer::TransferService>,
 }
 
 /// Serve the local API until cancelled.
@@ -190,6 +192,120 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Ok(true) => json!({"ok": true, "revoked": fp}),
                 Ok(false) => json!({"ok": false, "error": "no such device"}),
                 Err(e) => json!({"ok": false, "error": e.to_string()}),
+            }
+        }
+        "url" => {
+            // F4: hand a page to paired devices (or open it here).
+            let url = request.get("url").and_then(Value::as_str).unwrap_or("");
+            if url.is_empty() {
+                return json!({"ok": false, "error": "url needs a link"});
+            }
+            if !crate::services::browser::is_supported_url(url) {
+                return json!({"ok": false, "error": "only http(s) urls are handed off"});
+            }
+            let target = request.get("fingerprint").and_then(Value::as_str).unwrap_or("").to_string();
+            let envelope = zk_core::protocol::Envelope {
+                msg_id: 0,
+                kind: zk_core::protocol::Kind::Event as i32,
+                sent_at_ms: crate::services::clipboard::clipip_now_ms(),
+                payload: Some(zk_core::protocol::Payload::BrowserHandoff(
+                    zk_core::protocol::BrowserHandoff {
+                        url: url.to_string(),
+                        title: String::new(),
+                        scroll_y: 0,
+                        dataset_position: String::new(),
+                    },
+                )),
+            };
+            let delivered = if target.is_empty() {
+                state.connections.send_all(envelope)
+            } else {
+                state.connections.send_to(&target, envelope).unwrap_or(false) as usize
+            };
+            json!({"ok": true, "delivered_to": delivered})
+        }
+        "transfers" => {
+            // F3: live transfers (both directions).
+            let items: Vec<Value> = state
+                .transfers
+                .list()
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "mime": t.mime,
+                        "size": t.size,
+                        "received": t.received,
+                        "percent": t.percent(),
+                        "direction": match t.direction {
+                            crate::services::transfer::Direction::Incoming => "incoming",
+                            crate::services::transfer::Direction::Outgoing => "outgoing",
+                        },
+                        "fingerprint": t.fingerprint,
+                    })
+                })
+                .collect();
+            json!({"ok": true, "transfers": items, "upload_dir": state.transfers.upload_dir()})
+        }
+        "send" => {
+            // F3: offer a host file to a paired device (it pulls from the data plane).
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return json!({"ok": false, "error": "send needs 'path'"});
+            }
+            let target = request
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let name = request
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "file".into())
+                });
+            let mime = request
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let source = std::path::PathBuf::from(path);
+            let transfer = state.transfers.offer_outgoing(&source, &name, &mime, &target);
+            match transfer {
+                Ok(transfer) => {
+                    // Announce on the control plane to every paired device (or one).
+                    let offer = zk_core::protocol::Envelope {
+                        msg_id: 0,
+                        kind: zk_core::protocol::Kind::Event as i32,
+                        sent_at_ms: crate::services::clipboard::clipip_now_ms(),
+                        payload: Some(zk_core::protocol::Payload::FileOffer(
+                            zk_core::protocol::FileOffer {
+                                name: transfer.name.clone(),
+                                mime: transfer.mime.clone(),
+                                size: transfer.size,
+                                sha256: transfer.digest.as_bytes().to_vec().into(),
+                                expires_ms: 0,
+                            },
+                        )),
+                    };
+                    let delivered = if target.is_empty() {
+                        state.connections.send_all(offer)
+                    } else {
+                        state.connections.send_to(&target, offer).unwrap_or(false) as usize
+                    };
+                    json!({
+                        "ok": true,
+                        "transfer_id": transfer.id,
+                        "size": transfer.size,
+                        "delivered_to": delivered,
+                    })
+                }
+                Err(reason) => json!({"ok": false, "error": reason}),
             }
         }
         "notify" => {

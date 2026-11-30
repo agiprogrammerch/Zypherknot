@@ -3,8 +3,11 @@
 
 pub mod announce;
 pub mod battery;
+pub mod browser;
 pub mod clipboard;
 pub mod finddevice;
 pub mod listen;
 pub mod localapi;
 pub mod notifications;
+pub mod datalistener;
+pub mod transfer;

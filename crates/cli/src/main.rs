@@ -67,6 +67,81 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "clip" => clip_command(args),
+        "send" => {
+            // zypherknot send <path> [--device <fingerprint>]
+            let positional: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            let Some(path) = positional.first().cloned() else {
+                return Err("send needs a path: zypherknot send <path> [--device <fp>]".into());
+            };
+            let fingerprint = flag_value(args, "--device").unwrap_or_default();
+            let response = client::call(&json!({
+                "cmd": "send",
+                "path": path,
+                "fingerprint": fingerprint,
+            }))
+            .map_err(|e| e.to_string())?;
+            match response["transfer_id"].as_str() {
+                Some(id) => println!(
+                    "offered {path} ({size} B) as {id} — waiting for the device to pull",
+                    size = response.get("size").and_then(Value::as_u64).unwrap_or(0),
+                ),
+                None => {
+                    return Err(response["error"]
+                        .as_str()
+                        .unwrap_or("send failed")
+                        .to_string())
+                }
+            }
+            Ok(())
+        }
+        "url" => {
+            // zypherknot url <link> — hand the page to paired devices.
+            let rest: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            let Some(url) = rest.first().cloned() else {
+                return Err("url needs a link: zypherknot url <http(s)://...>".into());
+            };
+            let fingerprint = flag_value(args, "--device").unwrap_or_default();
+            let response = client::call(&json!({"cmd": "url", "url": url, "fingerprint": fingerprint}))
+                .map_err(|e| e.to_string())?;
+            match response["ok"].as_bool() {
+                Some(true) => {
+                    println!("handed to {} device(s)", response["delivered_to"].as_u64().unwrap_or(0))
+                }
+                _ => return Err(response["error"].as_str().unwrap_or("url handoff failed").into()),
+            }
+            Ok(())
+        }
+        "transfers" => {
+            let response =
+                client::call(&json!({"cmd": "transfers"})).map_err(|e| e.to_string())?;
+            let list = response["transfers"].as_array();
+            match list {
+                Some(list) if !list.is_empty() => {
+                    for t in list {
+                        println!(
+                            "  {} {:<8} {:>3}%  {} ({})",
+                            t["id"].as_str().unwrap_or("?"),
+                            t["direction"].as_str().unwrap_or("?"),
+                            t["percent"].as_u64().unwrap_or(0),
+                            t["name"].as_str().unwrap_or("?"),
+                            t["size"].as_u64().unwrap_or(0),
+                        );
+                    }
+                }
+                _ => println!("no live transfers"),
+            }
+            Ok(())
+        }
         "battery" => {
             let response =
                 client::call(&json!({"cmd": "battery"})).map_err(|e| e.to_string())?;
@@ -166,6 +241,14 @@ fn require_fp(args: &[String]) -> Result<&str, String> {
         .ok_or_else(|| "this command needs a device fingerprint (see: zypherknot devices)".to_string())
 }
 
+/// Value of a `--flag value` pair.
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
 /// `zypherknot clip send <text...>` | `zypherknot clip history` (M1).
 ///
 /// `send` puts text on the host clipboard (and pushes it to paired devices);
@@ -244,6 +327,9 @@ COMMANDS:
     reject <fingerprint>   Reject a pending pairing
     revoke <fingerprint>   Revoke a paired device (durable)
     clip                   Host clipboard: `clip send <text>` / `clip history`
+    send <path>            Offer a host file to a paired device (F3)
+    transfers              List live file transfers
+    url <link>             Hand a web page to paired devices (F4)
     battery                Battery dashboard (host + connected devices)
     notify                 Post a desktop notification: `notify <title> [body]`
     version                Print version and protocol info

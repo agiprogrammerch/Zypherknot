@@ -16,24 +16,28 @@ use zk_core::protocol::{PairRequest, Payload, PairResult};
 use zk_core::transport::{client_config, server_name, ControlStream};
 
 /// Boot the daemon on a free port with a temp state dir; return handles.
-async fn boot() -> (u16, tempfile::TempDir, tokio::task::JoinHandle<()>) {
+async fn boot() -> (u16, u16, tempfile::TempDir, tokio::task::JoinHandle<()>) {
     let dir = tempfile::tempdir().unwrap();
-    // Point state at the temp dir (safe in edition 2021; single test fn below).
+    // Point state (and uploads) at the temp dir; single test fn on purpose.
     std::env::set_var("XDG_STATE_HOME", dir.path());
+    std::env::set_var("XDG_DOWNLOAD_DIR", dir.path());
 
-    // Reserve-then-release to find a free port (tiny race window is fine).
-    let port = {
+    // Reserve-then-release to find free ports (tiny race window is fine).
+    let free_port = async || {
         let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         port
     };
+    let port = free_port().await;
+    let data_port = free_port().await;
 
-    let config = zkd::config::Config::resolve(Some(port));
+    let config = zkd::config::Config::resolve(Some(port), Some(data_port));
     let supervisor = zkd::supervisor::Supervisor::bootstrap(config).unwrap();
     let handle = tokio::spawn(async move {
         let _ = supervisor.run().await;
     });
+    let data_port = data_port; // moved into the assertion block below
 
     // Wait for the UDS socket to appear (daemon startup bound).
     let socket = dir.path().join("zypherknot/zypherknot.sock");
@@ -44,7 +48,7 @@ async fn boot() -> (u16, tempfile::TempDir, tokio::task::JoinHandle<()>) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(socket.exists(), "daemon did not create its socket");
-    (port, dir, handle)
+    (port, data_port, dir, handle)
 }
 
 /// One JSON round-trip over the local API.
@@ -75,7 +79,7 @@ async fn api(socket: &std::path::Path, request: Value) -> Value {
 
 #[tokio::test]
 async fn daemon_boot_pair_and_status() {
-    let (port, _dir, handle) = boot().await;
+    let (port, data_port, _dir, handle) = boot().await;
     let socket = std::path::Path::new(&std::env::var("XDG_STATE_HOME").unwrap())
         .join("zypherknot")
         .join("zypherknot.sock");
@@ -335,6 +339,158 @@ async fn daemon_boot_pair_and_status() {
                 .is_some_and(|e| !e.is_empty()),
             "host history should record the pushed clipboard"
         );
+    }
+
+    // --- M2: file transfer over both planes ---------------------------------
+    // A "device" offers a file on the control plane, gets a transfer id, then
+    // streams it on the data plane; the host verifies the digest and files it.
+    let file_bytes = b"Zypherknot file transfer payload, all 38 bytes!".to_vec();
+    let digest = {
+        use sha2::{Digest as _, Sha256};
+        let hex: String = Sha256::digest(&file_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        hex
+    };
+    let tcp_file = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls_file = connector
+        .connect(server_name().unwrap(), tcp_file)
+        .await
+        .unwrap();
+    let mut file_stream = ControlStream::new(tls_file);
+    // Pair first (a fresh session must be paired before feature traffic).
+    file_stream
+        .send_envelope(&zk_core::protocol::request(
+            30,
+            Payload::PairRequest(PairRequest {
+                device_name: "file-phone".into(),
+                platform: None,
+                protocol_version: 1,
+                caps: 0,
+                pairing_code: code.to_string(),
+                device_id: 91,
+                client_fingerprint: Identity::generate().unwrap().fingerprint().to_string(),
+            }),
+        ))
+        .await
+        .unwrap();
+    match file_stream.recv_envelope().await.unwrap().unwrap().payload {
+        Some(Payload::PairResult(r)) => assert!(r.paired, "{r:?}"),
+        other => panic!("expected pairing, got {other:?}"),
+    }
+
+    // Offer the file on the control plane.
+    file_stream
+        .send_envelope(&zk_core::protocol::request(
+            31,
+            Payload::FileOffer(zk_core::protocol::FileOffer {
+                name: "hello.txt".into(),
+                mime: "text/plain".into(),
+                size: file_bytes.len() as u64,
+                sha256: digest.as_bytes().to_vec().into(),
+                expires_ms: 0,
+            }),
+        ))
+        .await
+        .unwrap();
+    let accepted = file_stream.recv_envelope().await.unwrap().unwrap();
+    let transfer_id = match accepted.payload {
+        Some(Payload::FileResponse(r)) => {
+            assert!(r.accepted, "offer refused: {}", r.reason);
+            r.transfer_id
+        }
+        other => panic!("expected FileResponse, got {other:?}"),
+    };
+
+    // Stream it on the data plane (a second TLS connection).
+    let data_tcp = tokio::net::TcpStream::connect(("127.0.0.1", data_port)).await.unwrap();
+    let data_tls = connector
+        .connect(server_name().unwrap(), data_tcp)
+        .await
+        .unwrap();
+    let mut data_stream = ControlStream::new(data_tls);
+    data_stream
+        .send_envelope(&zk_core::protocol::Envelope {
+            msg_id: 0,
+            kind: zk_core::protocol::Kind::Request as i32,
+            sent_at_ms: 0,
+            payload: Some(zk_core::protocol::Payload::FileChannelHello(
+                zk_core::protocol::FileChannelHello {
+                    transfer_id: transfer_id.clone(),
+                    peer_sends: true,
+                    resume_offset: 0,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+    let chunk_len = file_bytes.len() as u64;
+    data_stream
+        .send_envelope(&zk_core::protocol::Envelope {
+            msg_id: chunk_len,
+            kind: zk_core::protocol::Kind::Event as i32,
+            sent_at_ms: 0,
+            payload: Some(zk_core::protocol::Payload::FileChunk(
+                zk_core::protocol::FileChunk {
+                    offset: 0,
+                    data: file_bytes.clone().into(),
+                    r#final: true,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+    let completion = data_stream.recv_envelope().await.unwrap().unwrap();
+    match completion.payload {
+        Some(Payload::FileComplete(done)) => {
+            assert_eq!(done.sha256.as_ref(), digest.as_bytes());
+        }
+        other => panic!("expected FileComplete, got {other:?}"),
+    }
+
+    // The file must exist in the upload dir, verified and moved off .part.
+    let uploaded = std::path::Path::new(&std::env::var("XDG_DOWNLOAD_DIR").unwrap())
+        .join("zypherknot")
+        .join("hello.txt");
+    assert_eq!(std::fs::read(&uploaded).unwrap(), file_bytes);
+    assert!(!uploaded.with_extension("txt.part").exists());
+
+    // --- M2: browser handoff over the paired session ----------------------
+    // The host must accept (reply code 0) and never die on xdg-open being
+    // unavailable; in CI there is no display, and that stays fine.
+    file_stream
+        .send_envelope(&zk_core::protocol::request(
+            40,
+            Payload::BrowserHandoff(zk_core::protocol::BrowserHandoff {
+                url: "https://example.com/handoff".into(),
+                title: "Example".into(),
+                scroll_y: 120,
+                dataset_position: "p-3".into(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let handed = file_stream.recv_envelope().await.unwrap().unwrap();
+    match handed.payload {
+        Some(Payload::Error(info)) => assert_eq!(info.code, 0, "{}", info.message),
+        other => panic!("expected handoff ack, got {other:?}"),
+    }
+
+    // Unsupported schemes are refused (a LAN peer must not open local files).
+    file_stream
+        .send_envelope(&zk_core::protocol::request(
+            41,
+            Payload::BrowserHandoff(zk_core::protocol::BrowserHandoff {
+                url: "file:///etc/passwd".into(),
+                title: String::new(),
+                scroll_y: 0,
+                dataset_position: String::new(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused_url = file_stream.recv_envelope().await.unwrap().unwrap();
+    match refused_url.payload {
+        Some(Payload::Error(info)) => assert_eq!(info.code, 9, "refusal carries code 9"),
+        other => panic!("expected refusal ack, got {other:?}"),
     }
 
     handle.abort();

@@ -38,6 +38,7 @@ message Envelope {
     ErrorInfo error = 17;
     Ping ping = 18;
     Pong pong = 19;
+    FileChannelHello file_channel_hello = 20;
 
     // ---- M1: clipboard, notifications, device ------------------------------
     ClipPush clip_push = 30;
@@ -56,6 +57,7 @@ message Envelope {
     FileChunk file_chunk = 52;
     FileComplete file_complete = 53;
     GuestLink guest_link = 54;
+    BrowserHandoff browser_handoff = 40;
 
     // ---- M3: input, control ------------------------------------------------
     InputKey input_key = 70;
@@ -263,7 +265,12 @@ message FileOffer {
   int64 expires_ms = 5;
 }
 
-message FileResponse { bool accepted = 1; string reason = 2; }
+message FileResponse {
+  bool accepted = 1;
+  string reason = 2;
+  // Host-side transfer id for the data plane (set when accepted).
+  string transfer_id = 3;
+}
 
 message FileChunk {
   uint64 offset = 1;
@@ -274,6 +281,32 @@ message FileChunk {
 message FileComplete { bytes sha256 = 1; }
 
 message GuestLink { string url = 1; uint64 expires_at_ms = 2; }
+
+// ---------------------------------------------------------------------------
+// M2: file-plane session setup (sent on the data connection, not control)
+// ---------------------------------------------------------------------------
+
+message FileChannelHello {
+  string transfer_id = 1;
+  // true: the peer will stream chunks (the host receives);
+  // false: the host streams chunks (the peer pulls).
+  bool peer_sends = 2;
+  // byte offset to resume from (0 for a fresh transfer).
+  uint64 resume_offset = 3;
+}
+
+// ---------------------------------------------------------------------------
+// M2: browser handoff (exact URL + scroll position between devices)
+// ---------------------------------------------------------------------------
+
+message BrowserHandoff {
+  string url = 1;
+  string title = 2;
+  // scroll offset when known (extension-provided); 0 when absent.
+  int64 scroll_y = 3;
+  // dataset position token for infinite-scroll pages, when provided.
+  string dataset_position = 4;
+}
 
 // ---------------------------------------------------------------------------
 // M3: input and control

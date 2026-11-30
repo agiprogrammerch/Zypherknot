@@ -100,6 +100,11 @@ impl Supervisor {
             }
         });
 
+        // M2: transfer registry (uploads land in the configured directory).
+        let transfers = Arc::new(crate::services::transfer::TransferService::with_upload_dir(
+            self.config.transfer_dir.clone(),
+        ));
+
         // --- services -------------------------------------------------------
         let announce_packet = announce::announce_packet(
             &self.config.device_name,
@@ -126,10 +131,31 @@ impl Supervisor {
                 pairing: pairing.clone(),
                 connections: connections.clone(),
                 clipboard: clipboard.clone(),
+                transfers: transfers.clone(),
             };
             async move {
                 if let Err(e) = listen::run(state).await {
                     eprintln!("zkd: listener stopped: {e}");
+                }
+            }
+        });
+
+        // M2: TLS data plane for file transfers (control negotiates, this streams).
+        let data_task = tokio::spawn({
+            let identity = self.identity.clone();
+            let transfers = transfers.clone();
+            let port = self.config.data_port;
+            async move {
+                if let Err(e) = crate::services::datalistener::run(
+                    crate::services::datalistener::DataListenerState {
+                        identity,
+                        transfers,
+                        port,
+                    },
+                )
+                .await
+                {
+                    eprintln!("zkd: data listener stopped: {e}");
                 }
             }
         });
@@ -161,6 +187,7 @@ impl Supervisor {
                 pairing: pairing.clone(),
                 connections: connections.clone(),
                 clipboard: clipboard.clone(),
+                transfers: transfers.clone(),
             };
             let socket = self.config.socket_path();
             async move {
@@ -206,6 +233,7 @@ impl Supervisor {
         local_api.abort();
         ticker.abort();
         battery_task.abort();
+        data_task.abort();
         actions_task.abort();
         watch_task.abort();
         let _ = std::fs::remove_file(self.config.socket_path());

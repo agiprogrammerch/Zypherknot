@@ -26,6 +26,9 @@ pub const MDNS_PORT: u16 = 5353;
 /// Default control-plane port when a TXT record omits one.
 pub const DEFAULT_CONTROL_PORT: u16 = 47891;
 
+/// Default port for the TLS data plane (file streams; separate from control).
+pub const DEFAULT_DATA_PORT: u16 = 47892;
+
 // ---------------------------------------------------------------------------
 // Session detection (feed the caps/TXT announcement)
 // ---------------------------------------------------------------------------
