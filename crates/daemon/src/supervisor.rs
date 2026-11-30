@@ -112,7 +112,7 @@ impl Supervisor {
             port,
             announced_caps.bits(),
             zk_core::discovery::detect_session().as_str(),
-            local_ip(),
+            crate::pairing_manager::lan_ip(),
         );
         let mdns_announce = tokio::spawn({
             let mdns = self.config.mdns;
@@ -254,16 +254,5 @@ async fn wait_for_shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {},
         _ = term.recv() => {},
-    }
-}
-
-/// Best-effort primary IPv4 (for the A record in announcements).
-fn local_ip() -> Option<[u8; 4]> {
-    // Connect a UDP socket to a public address to learn the chosen source IP.
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("198.51.100.1:9").ok()?;
-    match socket.local_addr().ok()? {
-        std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()),
-        _ => None,
     }
 }

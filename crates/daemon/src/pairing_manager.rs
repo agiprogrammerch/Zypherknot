@@ -34,6 +34,16 @@ pub enum PairOutcome {
     NeedsApproval,
 }
 
+/// Best-effort LAN IPv4 of this host (routing-table probe, no traffic sent).
+pub fn lan_ip() -> Option<[u8; 4]> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("198.51.100.1:9").ok()?;
+    match socket.local_addr().ok()? {
+        std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()),
+        _ => None,
+    }
+}
+
 pub struct PairingManager {
     identity: zk_core::identity::Identity,
     store: DeviceStore,
@@ -77,8 +87,14 @@ impl PairingManager {
     /// Publish (or refresh) a QR offer.
     pub fn start_offer(&mut self, listen_port: u16) -> Offer {
         let code = zk_core::pairing::pairing_code();
+        // The phone must be able to reach us: prefer the routable LAN IP over
+        // the hostname (Android cannot resolve `hostname.local` without an
+        // mDNS resolver, and most do not have one).
+        let host = lan_ip()
+            .map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}"))
+            .unwrap_or_else(|| self.host_name.clone());
         let uri = zk_core::discovery::PairingLink {
-            host: self.host_name.clone(),
+            host,
             port: listen_port,
             fingerprint: self.identity.fingerprint().to_string(),
             code: code.clone(),
@@ -208,7 +224,17 @@ impl PairingManager {
         }
     }
 
-    /// Host display name (for PairChallenge copy).
+    /// Best-effort LAN IPv4 of this host (routing-table probe, no traffic sent).
+pub fn lan_ip() -> Option<[u8; 4]> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("198.51.100.1:9").ok()?;
+    match socket.local_addr().ok()? {
+        std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()),
+        _ => None,
+    }
+}
+
+/// Host display name (for PairChallenge copy).
     pub fn host_name(&self) -> &str {
         &self.host_name
     }
