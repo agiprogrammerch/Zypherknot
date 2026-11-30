@@ -141,6 +141,7 @@ message PairRequest {
   uint64 caps = 4;
   string pairing_code = 5;    // 6 digits, from the QR (out-of-band check)
   uint64 device_id = 6;       // stable local identity of the requester
+  string client_fingerprint = 7; // hex SHA-256 of the requester's identity cert
 }
 
 message PairChallenge {

@@ -1,17 +1,80 @@
 //! `zkd` — Zypherknot Linux host daemon.
 //!
-//! M0 status: skeleton only. Prints banner + platform and exits; later
-//! milestones replace the body with the module supervisor (always-on,
-//! headless, no UI dependency — see docs/MEMORY_BUDGET.md).
+//! M0.7: identity + device store + mDNS announce + TLS listener (pairing) +
+//! local UDS API for the `zypherknot` CLI. Feature services arrive per the
+//! blueprint milestones; `docs/MEMORY_BUDGET.md` stays the invariant.
 
 use std::process::ExitCode;
 
+use zkd::config;
+use zkd::hostcaps;
+use zkd::supervisor;
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--version" || a == "version") {
+        println!("zkd {} (protocol {})", env!("CARGO_PKG_VERSION"), zk_core::PROTOCOL_VERSION);
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--help" || a == "help") {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
+    let port = args
+        .iter()
+        .position(|a| a == "--port")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u16>().ok());
+    let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
+    let config = config::Config::resolve(port);
+
+    if verbose {
+        eprintln!("zkd: config = {config:?}");
+        eprintln!("zkd: caps = {}", hostcaps::describe());
+    }
+
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("zkd: cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    runtime.block_on(async move {
+        match supervisor::Supervisor::bootstrap(config) {
+            Ok(supervisor) => match supervisor.run().await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("zkd: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("zkd: bootstrap failed: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    })
+}
+
+fn print_usage() {
     println!(
-        "zkd {} (linux-host, protocol {})",
-        env!("CARGO_PKG_VERSION"),
-        zk_core::PROTOCOL_VERSION
+        "zkd — Zypherknot host daemon
+
+USAGE:
+    zkd [--port <47891>] [-v|--verbose]
+
+OPTIONS:
+    --port <port>    control-plane listen port (env ZKD_PORT)
+    -v, --verbose    log config and capabilities at startup
+        version      print version and exit
+        help         print this message
+
+Environment: ZKD_NAME (device name), ZKD_PORT (port), XDG_STATE_HOME.
+State lives in $XDG_STATE_HOME/zypherknot (default ~/.local/state/zypherknot).
+"
     );
-    // TODO(M0.4): mDNS announce + caps exchange
-    ExitCode::SUCCESS
 }

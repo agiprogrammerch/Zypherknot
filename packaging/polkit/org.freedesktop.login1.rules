@@ -1,0 +1,29 @@
+// Zypherknot power-actions policy (F8).
+//
+// F8 lets a *paired and explicitly approved* phone trigger host power states.
+// The approval happens inside zkd (pairing store + the user's explicit tap on
+// the phone), so polkit only needs to permit the session user to make those
+// calls. This file deliberately grants the actions to *local, active*
+// sessions only — the same bar a physical keyboard press clears.
+//
+// Install to /usr/share/polkit-1/rules.d/org.freedesktop.login1.rules
+// (or /etc/polkit-1/rules.d/ for overrides).
+
+polkit.addRule(function(action, subject) {
+    var powerActions = [
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.suspend",
+        "org.freedesktop.login1.suspend-multiple-sessions",
+        "org.freedesktop.login1.hibernate",
+        "org.freedesktop.login1.hibernate-multiple-sessions",
+        "org.freedesktop.login1.lock-sessions"
+    ];
+    if (powerActions.indexOf(action.id) != -1) {
+        if (subject.local && subject.active) {
+            return polkit.Result.YES;
+        }
+    }
+});

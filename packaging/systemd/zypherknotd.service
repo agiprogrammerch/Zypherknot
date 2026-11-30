@@ -1,0 +1,20 @@
+[Unit]
+Description=Zypherknot host daemon (zkd)
+Documentation=https://github.com/zypherknot/zypherknot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/zkd
+Restart=on-failure
+RestartSec=2
+# Bounded logs: a chatty peer must not flood the journal.
+LogRateLimitBurst=50
+LogRateLimitIntervalSec=10s
+# Memory posture (docs/MEMORY_BUDGET.md): no worker pools; OOM-kill only as a
+# last resort so a media bug cannot take the desktop down silently.
+OOMScoreAdjust=100
+
+[Install]
+WantedBy=default.target
