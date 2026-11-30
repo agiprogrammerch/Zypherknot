@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Zypherknot</string>
+    <string name="notif_listener_label">Zypherknot notification mirror</string>
+    <string name="accessibility_label">Zypherknot input relay</string>
+    <string name="owner">Developer: Arush Shakya</string>
+</resources>
