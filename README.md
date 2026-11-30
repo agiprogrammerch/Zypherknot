@@ -81,6 +81,9 @@ zypherknot devices                     # list paired devices
 zypherknot revoke <fingerprint>        # durable revocation
     zypherknot clip send <text>            # set the host clipboard (+ push to devices)
     zypherknot clip history                # recent clipboard entries
+    zypherknot send <path>             # offer a file to a paired device (F3)
+    zypherknot transfers               # live file transfers
+    zypherknot url <link>              # hand a web page to paired devices (F4)
 ```
 
 The QR code doubles as the out-of-band check: a client presenting the matching
@@ -96,6 +99,14 @@ ownership so ordinary apps can read them (`ZKD_CLIP_TRACE=1` traces the
 handshake). Wayland sessions without XWayland report `unavailable` honestly
 rather than pretending (wlroots data-control lands later).
 
+File transfer keeps two planes on purpose: the control plane negotiates
+(offer, digest, accept) and a separate TLS data plane (`:47892`) streams
+64 KiB chunks with `FileChannelHello` + resume offsets; received files are
+digest-verified and promoted out of a `.part` file into
+`~/Downloads/zypherknot`. Browser handoff opens device-sent URLs with
+`xdg-open` (http(s) only — a LAN peer cannot make the desktop open local
+files).
+
 M1 completes the core-sync set: notification mirroring posts device
 notifications to the desktop (with reply actions wired back), battery is a
 live dashboard (host `/sys` + device reports), and find-my-device beeps the
@@ -107,7 +118,7 @@ host on request.
 |---|---|---|
 | M0 | Skeleton: repo, proto schema, identity, mDNS discovery, TLS control plane, QR pairing + SAS confirm | **done** |
 | M1 | Core sync: clipboard **(F1)**, notifications **(F2)**, find-device **(F19)**, battery **(F20)** | **done** |
-| M2 | Files + browser handoff + quick actions | planned |
+| M2 | File transfer **(F3)**, browser handoff **(F4)**, quick actions (F22) | **in progress** |
 | M3 | Control: touchpad/keyboard, presentation, smart buttons, power, tasks, calls | planned |
 | M4 | Media: webcam, virtual mic, wireless speaker, screen mirroring | planned |
 | M5 | Advanced: extended display, KVM cursor, automations, portal, theming | planned |
