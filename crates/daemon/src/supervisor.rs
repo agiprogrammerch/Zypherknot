@@ -109,6 +109,15 @@ impl Supervisor {
             self.config.transfer_dir.clone(),
         ));
 
+        // F11: report whether the ScreenCast portal exists (GNOME's mechanism).
+        let _screen_probe = tokio::spawn(async {
+            if crate::services::screen::available().await {
+                eprintln!("zkd: screen mirroring available (xdg-desktop-portal ScreenCast)");
+            } else {
+                eprintln!("zkd: screen mirroring unavailable (no ScreenCast portal)");
+            }
+        });
+
         // F15: ensure the virtual speaker sink exists (idempotent).
         {
             let mut vspk = crate::services::vspk::WirelessSpeaker::new();

@@ -439,6 +439,31 @@ async fn handle_peer(
                 // The capture thread stops on drop; nothing to ack beyond ok.
                 send(&out_tx, env.msg_id, ack_payload()).await?;
             }
+            Payload::ScreenStart(start) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let source = if start.direction == 1 {
+                    crate::services::screen::Source::Window
+                } else {
+                    crate::services::screen::Source::Monitor
+                };
+                match crate::services::screen::request(source).await {
+                    Ok(crate::services::screen::Grant::Granted { session }) => {
+                        eprintln!(
+                            "zkd: screen cast session granted ({session}); frames arrive with the media plane"
+                        );
+                        send(&out_tx, env.msg_id, ack_payload()).await?;
+                    }
+                    Ok(crate::services::screen::Grant::Unavailable) => {
+                        reply_error(&out_tx, env.msg_id, 16, "no ScreenCast portal").await?;
+                    }
+                    Err(reason) => {
+                        reply_error(&out_tx, env.msg_id, 16, &reason).await?;
+                    }
+                }
+            }
             Payload::MediaCommand(command) => {
                 if session.paired_fingerprint.is_none() {
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
