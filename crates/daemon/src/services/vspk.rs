@@ -36,6 +36,8 @@ pub struct PcmFrame {
 pub struct WirelessSpeaker {
     /// Whether the sink was created by us (for cleanup).
     owns_sink: bool,
+    /// The capture process, stopped on drop.
+    player: Option<Child>,
 }
 
 impl Default for WirelessSpeaker {
@@ -47,7 +49,10 @@ impl Default for WirelessSpeaker {
 impl WirelessSpeaker {
     /// New (not yet configured).
     pub fn new() -> Self {
-        Self { owns_sink: false }
+        Self {
+            owns_sink: false,
+            player: None,
+        }
     }
 
     /// Create the virtual sink if it does not exist yet.
@@ -77,7 +82,7 @@ impl WirelessSpeaker {
                 "48k",
                 "s16le",
                 "2ch",
-                "--stream-name=Vishwa",
+                "--stream-name=Zypherknot",
             ])
             .arg(format!("--device={SINK_NAME}.monitor"))
             .stdin(Stdio::null())
@@ -92,21 +97,12 @@ impl WirelessSpeaker {
 
 impl Drop for WirelessSpeaker {
     fn drop(&mut self) {
-        if !self.owns_sink {
-            return;
+        if let Some(mut child) = self.player.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        // Best-effort: unload the null-sink module we added.
-        if let Ok(modules) = pactl(&["list", "short", "modules"]) {
-            for line in modules.lines() {
-                // "<idx>\t<name>\t...\t<argument>" — the argument column
-                // names the modules we added.
-                let mut columns = line.split('\t');
-                let module_id = columns.next().unwrap_or_default().to_string();
-                let argument = columns.next_back().unwrap_or_default();
-                if argument.contains(SINK_NAME) {
-                    let _ = pactl(&["unload-module", module_id.trim()]);
-                }
-            }
+        if self.owns_sink {
+            crate::services::vmic::unload_modules_for(SINK_NAME);
         }
     }
 }

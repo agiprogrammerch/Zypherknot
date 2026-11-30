@@ -46,12 +46,12 @@ impl Shared {
 
     /// Current theme choice ("auto", "light", "dark").
     fn theme_choice(&self) -> String {
-        std::env::var("VISHWA_THEME").unwrap_or_else(|_| "auto".into())
+        std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into())
     }
 
     /// Accent color name.
     fn accent(&self) -> String {
-        std::env::var("VISHWA_ACCENT").unwrap_or_else(|_| "blue".into())
+        std::env::var("ZYPHERKNOT_ACCENT").unwrap_or_else(|_| "blue".into())
     }
 
     /// Register a page container for later refreshes.

@@ -15,7 +15,7 @@ use crate::protocol::zypherknot::control::v1::{
 /// Larger payloads must ride the file plane (F3) instead of the control plane.
 pub const MAX_IMAGE_BYTES: usize = crate::protocol::CLIP_IMAGE_MAX_BYTES;
 
-/// History depth (Vishwa parity: last 50 items).
+/// History depth (last 50 items).
 pub const HISTORY_DEPTH: usize = 50;
 
 /// A clipboard payload, host or device side.

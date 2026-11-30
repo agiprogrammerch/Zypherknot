@@ -23,7 +23,7 @@ fn main() {
         .build();
 
     // F24: follow the saved theme choice (adw handles dark/light switching).
-    let theme = std::env::var("VISHWA_THEME").unwrap_or_else(|_| "auto".into());
+    let theme = std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into());
     let style = adw::StyleManager::default();
     match theme.as_str() {
         "light" => style.set_color_scheme(adw::ColorScheme::ForceLight),

@@ -56,7 +56,7 @@ pub async fn request(source: Source) -> Result<Grant, String> {
         .map_err(|e| format!("no session bus: {e}"))?;
 
     // 1) CreateSession (handle_token lets the portal track the dialog).
-    let handle_token = format!("vishwa{}", std::process::id());
+    let handle_token = format!("zypherknot{}", std::process::id());
     let handle = format!("/org/freedesktop/portal/desktop/request/{handle_token}");
     let options: HashMap<&str, Value<'_>> = HashMap::from([("handle_token", Value::from(handle_token.as_str()))]);
     let session: zbus::zvariant::OwnedObjectPath = connection

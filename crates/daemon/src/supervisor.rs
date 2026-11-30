@@ -143,37 +143,38 @@ impl Supervisor {
             }
         });
 
-        // F15: ensure the virtual speaker sink exists (idempotent).
-        {
-            let mut vspk = crate::services::vspk::WirelessSpeaker::new();
-            match vspk.ensure_sink() {
-                Ok(true) => eprintln!(
-                    "zkd: virtual speaker created ({})",
-                    crate::services::vspk::SINK_NAME
-                ),
-                Ok(false) => eprintln!(
-                    "zkd: virtual speaker already present ({})",
-                    crate::services::vspk::SINK_NAME
-                ),
-                Err(e) => eprintln!("zkd: virtual speaker unavailable: {e}"),
-            }
+        // F14/F15: the audio backends must live for the daemon's lifetime —
+        // they own the PipeWire modules, and dropping them unloads those
+        // modules (the Drop impls clean up). Keeping them in `run()`'s scope
+        // is what makes "created at startup, removed at shutdown" hold.
+        let mut vspk = crate::services::vspk::WirelessSpeaker::new();
+        match vspk.ensure_sink() {
+            Ok(true) => eprintln!(
+                "zkd: virtual speaker created ({})",
+                crate::services::vspk::SINK_NAME
+            ),
+            Ok(false) => eprintln!(
+                "zkd: virtual speaker already present ({})",
+                crate::services::vspk::SINK_NAME
+            ),
+            Err(e) => eprintln!("zkd: virtual speaker unavailable: {e}"),
         }
+        let _speaker_guard = vspk;
 
-        // F14: ensure the virtual mic source exists (idempotent).
-        {
-            let mut vmic = crate::services::vmic::VirtualMic::new();
-            match vmic.ensure_source() {
-                Ok(true) => eprintln!(
-                    "zkd: virtual mic created ({})",
-                    crate::services::vmic::SOURCE_NAME
-                ),
-                Ok(false) => eprintln!(
-                    "zkd: virtual mic already present ({})",
-                    crate::services::vmic::SOURCE_NAME
-                ),
-                Err(e) => eprintln!("zkd: virtual mic unavailable: {e}"),
-            }
+        // See the F15 note above: this binding outlives `run()`.
+        let mut vmic = crate::services::vmic::VirtualMic::new();
+        match vmic.ensure_source() {
+            Ok(true) => eprintln!(
+                "zkd: virtual mic created ({})",
+                crate::services::vmic::SOURCE_NAME
+            ),
+            Ok(false) => eprintln!(
+                "zkd: virtual mic already present ({})",
+                crate::services::vmic::SOURCE_NAME
+            ),
+            Err(e) => eprintln!("zkd: virtual mic unavailable: {e}"),
         }
+        let _mic_guard = vmic;
 
         // F7: foreground-app watcher (X11/EWMH) driving smart context buttons.
         let foreground_task = tokio::spawn({

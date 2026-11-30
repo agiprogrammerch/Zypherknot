@@ -5,7 +5,7 @@
 //! - [`ensure_source`] — creates the virtual capture device through the
 //!   PulseAudio-compatible layer (`pactl`/`wpctl`, which talk to PipeWire on a
 //!   modern desktop): a null sink plus a remapped source on its monitor. Any
-//!   app can then select "Vishwa_Mic" as input.
+//!   app can then select "Zypherknot_Mic" as input.
 //! - [`pump`] — receives PCM frames from the control plane and plays them into
 //!   that source using the same layer, so the daemon holds **no audio
 //!   dependency and no ALSA code**.
@@ -35,6 +35,8 @@ pub struct AudioDevice {
 pub struct VirtualMic {
     /// The playback process fed by the phone's frames (lazily started).
     player: Option<Child>,
+    /// Whether THIS instance created the modules (so Drop may unload them).
+    owns_modules: bool,
 }
 
 impl Default for VirtualMic {
@@ -46,7 +48,10 @@ impl Default for VirtualMic {
 impl VirtualMic {
     /// New (not yet configured).
     pub fn new() -> Self {
-        Self { player: None }
+        Self {
+            player: None,
+            owns_modules: false,
+        }
     }
 
     /// Create the virtual source if it does not exist yet.
@@ -59,7 +64,12 @@ impl VirtualMic {
             return Ok(false);
         }
         // 1) a sink nobody listens to; 2) a source mapped onto its monitor.
-        pactl(&["load-module", "module-null-sink", &format!("sink_name={SINK_NAME}"), "sink_properties=device.description='Vishwa Mic (sink)'"])?;
+        pactl(&[
+            "load-module",
+            "module-null-sink",
+            &format!("sink_name={SINK_NAME}"),
+            "sink_properties=device.description='Zypherknot Mic (sink)'",
+        ])?;
         pactl(&[
             "load-module",
             "module-remap-source",
@@ -67,6 +77,7 @@ impl VirtualMic {
             &format!("source_name={SOURCE_NAME}"),
             &format!("source_properties=device.description='{SOURCE_DESCRIPTION}'"),
         ])?;
+        self.owns_modules = true;
         Ok(true)
     }
 
@@ -77,7 +88,7 @@ impl VirtualMic {
         }
         let child = Command::new("pactl")
             .args([
-                "play", "--raw", "48k", "s16le", "1ch", "--stream-name=Vishwa",
+                "play", "--raw", "48k", "s16le", "1ch", "--stream-name=Zypherknot",
             ])
             .arg(format!("--device={SINK_NAME}"))
             .stdin(Stdio::piped())
@@ -112,6 +123,29 @@ impl Drop for VirtualMic {
         if let Some(mut child) = self.player.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if self.owns_modules {
+            unload_modules_for(SINK_NAME);
+            self.owns_modules = false;
+        }
+    }
+}
+
+/// Unload every pactl module whose argument text mentions `needle`.
+///
+/// Shared with the wireless-speaker sink so both audio backends clean up
+/// symmetrically: a leaked null-sink keeps a PipeWire node alive forever.
+pub fn unload_modules_for(needle: &str) {
+    let Ok(modules) = pactl(&["list", "short", "modules"]) else {
+        return;
+    };
+    for line in modules.lines() {
+        // "<idx>\t<name>\t...\t<argument>" — the argument column is last.
+        let Some((module_id, argument)) = line.split_once('\t') else {
+            continue;
+        };
+        if argument.contains(needle) {
+            let _ = pactl(&["unload-module", module_id.trim()]);
         }
     }
 }
