@@ -18,5 +18,6 @@ pub mod notifications;
 pub mod datalistener;
 pub mod tasks;
 pub mod transfer;
+pub mod vdisplay;
 pub mod vmic;
 pub mod vspk;

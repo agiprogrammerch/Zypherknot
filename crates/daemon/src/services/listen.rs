@@ -464,6 +464,14 @@ async fn handle_peer(
                     }
                 }
             }
+            Payload::ScreenStop(_) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let _ = crate::services::vdisplay::destroy();
+                send(&out_tx, env.msg_id, ack_payload()).await?;
+            }
             Payload::MediaCommand(command) => {
                 if session.paired_fingerprint.is_none() {
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;

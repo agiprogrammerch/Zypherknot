@@ -109,6 +109,13 @@ impl Supervisor {
             self.config.transfer_dir.clone(),
         ));
 
+        // F12: report whether a virtual monitor can be created (X11/RandR 1.5).
+        if crate::services::vdisplay::list_outputs().is_ok() {
+            eprintln!("zkd: extended display available (X11 RandR monitors)");
+        } else {
+            eprintln!("zkd: extended display unavailable (no RandR monitor support)");
+        }
+
         // F11: report whether the ScreenCast portal exists (GNOME's mechanism).
         let _screen_probe = tokio::spawn(async {
             if crate::services::screen::available().await {

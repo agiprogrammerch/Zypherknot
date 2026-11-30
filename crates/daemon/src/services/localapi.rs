@@ -343,6 +343,34 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(reason) => json!({"ok": false, "error": reason}),
             }
         }
+        "vdisplay" => {
+            // F12: create/remove the virtual monitor the phone extends onto.
+            let action = request
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let width = request.get("width").and_then(Value::as_u64).unwrap_or(1920) as u32;
+            let height = request.get("height").and_then(Value::as_u64).unwrap_or(1080) as u32;
+            let result = tokio::task::spawn_blocking(move || match action.as_str() {
+                "create" => crate::services::vdisplay::create(width, height)
+                    .map(|m| m.describe())
+                    .map_err(|e| e.to_string()),
+                "destroy" => crate::services::vdisplay::destroy()
+                    .map(|_| "removed".to_string())
+                    .map_err(|e| e.to_string()),
+                "list" => crate::services::vdisplay::list_outputs()
+                    .map(|o| o.join(", "))
+                    .map_err(|e| e.to_string()),
+                other => Err(format!("unknown vdisplay action '{other}'")),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            match result {
+                Ok(detail) => json!({"ok": true, "detail": detail}),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
         "calls" => {
             // F10: active calls across connected devices.
             let items: Vec<Value> = state
