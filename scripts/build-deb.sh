@@ -65,7 +65,8 @@ rm -rf "$STAGE" "$DEB"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
          "$STAGE/usr/lib/systemd/user" \
          "$STAGE/usr/share/polkit-1/rules.d" \
-         "$STAGE/usr/share/doc/$PKG"
+         "$STAGE/usr/share/doc/$PKG" \
+         "$STAGE/etc/xdg/autostart"
 
 install -Dm755 "$ROOT/target/release/zkd"          "$STAGE/usr/bin/zkd"
 install -Dm755 "$ROOT/target/release/zypherknot"   "$STAGE/usr/bin/zypherknot"
@@ -76,6 +77,10 @@ if [ "$UI_AVAILABLE" = "1" ]; then
 fi
 install -Dm644 "$ROOT/packaging/systemd/zypherknotd.service" \
                  "$STAGE/usr/lib/systemd/user/zypherknotd.service"
+# XDG autostart: GNOME Sessions honour this even where systemd --user enable
+# could not run (e.g. no active user session at install time).
+install -Dm644 "$ROOT/packaging/autostart/zypherknotd.desktop" \
+                 "$STAGE/etc/xdg/autostart/zypherknotd.desktop"
 install -Dm644 "$ROOT/packaging/polkit/org.freedesktop.login1.rules" \
                  "$STAGE/usr/share/polkit-1/rules.d/org.freedesktop.login1.rules"
 install -Dm644 "$ROOT/README.md"  "$STAGE/usr/share/doc/$PKG/README.md"
@@ -123,6 +128,8 @@ if [ "$1" = "configure" ]; then
   else
     echo "zypherknot installed. Enable the daemon with: systemctl --user enable --now zypherknotd"
   fi
+  # GNOME Sessions also honour /etc/xdg/autostart on the next login.
+  echo "  (XDG autostart entry installed for GNOME Sessions)"
 fi
 EOF
 

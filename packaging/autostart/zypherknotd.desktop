@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zypherknot (daemon)
+Comment=Starts the Zypherknot host daemon (also managed as a systemd user unit)
+Exec=zkd
+Icon=network-workgroup-symbolic
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Phase=Applications
+Categories=Network;Utility;
