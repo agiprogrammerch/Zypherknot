@@ -371,6 +371,23 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(reason) => json!({"ok": false, "error": reason}),
             }
         }
+        "cursor" => {
+            // F16: the cursor position (X11) plus the screen geometry, so the
+            // edge manager knows when the pointer should cross to the tablet.
+            let cursor = tokio::task::spawn_blocking(crate::services::input::cursor_position)
+                .await
+                .ok()
+                .flatten();
+            let size = crate::services::input::screen_size();
+            match (cursor, size) {
+                (Some(c), Some((w, h))) => json!({
+                    "ok": true,
+                    "x": c.x, "y": c.y, "width": w, "height": h,
+                    "edge": edge_label(c.x, c.y, w, h),
+                }),
+                _ => json!({"ok": false, "error": "no X cursor access"}),
+            }
+        }
         "calls" => {
             // F10: active calls across connected devices.
             let items: Vec<Value> = state
@@ -665,6 +682,18 @@ fn clip_event(revision: u32) -> zk_core::protocol::Envelope {
         payload: Some(zk_core::protocol::Payload::ClipEvent(
             zk_core::protocol::ClipEvent { revision },
         )),
+    }
+}
+
+/// Edge label for the cursor JSON.
+fn edge_label(x: i32, y: i32, width: i32, height: i32) -> &'static str {
+    use crate::services::input::{edge_for, ScreenEdge};
+    match edge_for(x, y, width, height, 2) {
+        ScreenEdge::Left => "left",
+        ScreenEdge::Right => "right",
+        ScreenEdge::Top => "top",
+        ScreenEdge::Bottom => "bottom",
+        ScreenEdge::None => "none",
     }
 }
 

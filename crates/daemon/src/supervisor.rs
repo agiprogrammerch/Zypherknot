@@ -58,6 +58,7 @@ impl Supervisor {
 
         // M3: host input backend (XTEST on X11; unavailable on Wayland hosts).
         let input = Arc::new(crate::services::input::HostInput::detect());
+        let state_input_available = input.available();
         eprintln!("zkd: input backend: {}", input.kind());
 
         // M1: clipboard backend + connection registry.
@@ -108,6 +109,13 @@ impl Supervisor {
         let transfers = Arc::new(crate::services::transfer::TransferService::with_upload_dir(
             self.config.transfer_dir.clone(),
         ));
+
+        // F16: the edge-crossing cursor needs cursor reads + injection (X11).
+        if state_input_available {
+            eprintln!("zkd: cross-device cursor available (X11 XTest + cursor reads)");
+        } else {
+            eprintln!("zkd: cross-device cursor unavailable (no X cursor access)");
+        }
 
         // F12: report whether a virtual monitor can be created (X11/RandR 1.5).
         if crate::services::vdisplay::list_outputs().is_ok() {

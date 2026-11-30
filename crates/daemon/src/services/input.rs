@@ -268,8 +268,59 @@ impl KeyCode {
     }
 }
 
+/// The host cursor's position (X11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorPosition {
+    /// Absolute X.
+    pub x: i32,
+    /// Absolute Y.
+    pub y: i32,
+}
+
+/// Which screen edge the cursor is touching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenEdge {
+    /// Left edge.
+    Left,
+    /// Right edge.
+    Right,
+    /// Top edge.
+    Top,
+    /// Bottom edge.
+    Bottom,
+    /// Not on any edge.
+    None,
+}
+
+impl ScreenEdge {
+    /// Human label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Which edge of a rectangle a point touches (within `threshold` px).
+pub fn edge_for(x: i32, y: i32, width: i32, height: i32, threshold: i32) -> ScreenEdge {
+    if x <= threshold {
+        ScreenEdge::Left
+    } else if x >= width - 1 - threshold {
+        ScreenEdge::Right
+    } else if y <= threshold {
+        ScreenEdge::Top
+    } else if y >= height - 1 - threshold {
+        ScreenEdge::Bottom
+    } else {
+        ScreenEdge::None
+    }
+}
+
 /// One command for the input worker.
-#[derive(Debug, Clone)]
 pub enum InputCommand {
     /// Key with modifiers (names from `MODIFIERS`), pressed or released.
     Key {
@@ -312,8 +363,47 @@ pub enum InputCommand {
         /// Vertical steps (positive = down).
         dy: f32,
     },
+    /// Report the cursor position (X11).
+    Cursor,
+    /// Report the screen size (X11).
+    ScreenSize,
     /// Shutdown.
     Shutdown,
+}
+
+/// Read the cursor position directly (X11; None when unavailable).
+pub fn cursor_position() -> Option<CursorPosition> {
+    if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
+        return None;
+    }
+    let xlib = x11_dl::xlib::Xlib::open().ok()?;
+    // SAFETY: the display handle is null-checked before use.
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let (x, y) = pointer_position(&xlib, display);
+        (xlib.XCloseDisplay)(display);
+        Some(CursorPosition { x, y })
+    }
+}
+
+/// Read the screen size (X11; None when unavailable).
+pub fn screen_size() -> Option<(i32, i32)> {
+    if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
+        return None;
+    }
+    let xlib = x11_dl::xlib::Xlib::open().ok()?;
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let size = screen_dims(&xlib, display);
+        (xlib.XCloseDisplay)(display);
+        Some(size)
+    }
 }
 
 /// Host input backend.
@@ -469,6 +559,15 @@ unsafe fn run_command(
 ) -> Result<bool, String> {
     match command {
         InputCommand::Shutdown => Ok(true),
+        InputCommand::Cursor => {
+            // The position is used by the edge manager via the read helper.
+            let _ = pointer_position(xlib, display);
+            Ok(false)
+        }
+        InputCommand::ScreenSize => {
+            let _ = screen_dims(xlib, display);
+            Ok(false)
+        }
         InputCommand::Key {
             key,
             modifiers,
@@ -495,7 +594,7 @@ unsafe fn run_command(
             Ok(false)
         }
         InputCommand::Pointer { x, y } => {
-            let (w, h) = screen_size(xlib, display);
+            let (w, h) = screen_dims(xlib, display);
             let px = (x.round() as i32).clamp(0, w.saturating_sub(1));
             let py = (y.round() as i32).clamp(0, h.saturating_sub(1));
             (xtest.XTestFakeMotionEvent)(display, -1, px, py, 0);
@@ -635,8 +734,34 @@ fn x_button_for(button: u32) -> std::os::raw::c_uint {
     }
 }
 
+/// Current pointer position (X11).
+unsafe fn pointer_position(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+) -> (i32, i32) {
+    let mut root: x11_dl::xlib::Window = 0;
+    let mut child: x11_dl::xlib::Window = 0;
+    let mut root_x = 0i32;
+    let mut root_y = 0i32;
+    let mut win_x = 0i32;
+    let mut win_y = 0i32;
+    let mut mask = 0u32;
+    (xlib.XQueryPointer)(
+        display,
+        (xlib.XDefaultRootWindow)(display),
+        &mut root,
+        &mut child,
+        &mut root_x,
+        &mut root_y,
+        &mut win_x,
+        &mut win_y,
+        &mut mask,
+    );
+    (root_x, root_y)
+}
+
 /// Screen size (first screen).
-unsafe fn screen_size(
+unsafe fn screen_dims(
     xlib: &x11_dl::xlib::Xlib,
     display: *mut x11_dl::xlib::Display,
 ) -> (i32, i32) {
@@ -691,6 +816,18 @@ mod tests {
         assert_eq!(x_button_for(0), 1); // left
         assert_eq!(x_button_for(1), 3); // right
         assert_eq!(x_button_for(2), 2); // middle
+    }
+
+    #[test]
+    fn edge_for_marks_boundaries_only() {
+        // 100x100 screen, 2px threshold.
+        assert_eq!(edge_for(0, 50, 100, 100, 2), ScreenEdge::Left);
+        assert_eq!(edge_for(99, 50, 100, 100, 2), ScreenEdge::Right);
+        assert_eq!(edge_for(50, 0, 100, 100, 2), ScreenEdge::Top);
+        assert_eq!(edge_for(50, 99, 100, 100, 2), ScreenEdge::Bottom);
+        assert_eq!(edge_for(50, 50, 100, 100, 2), ScreenEdge::None);
+        // Just inside the threshold is not an edge.
+        assert_eq!(edge_for(3, 50, 100, 100, 2), ScreenEdge::None);
     }
 
     #[test]

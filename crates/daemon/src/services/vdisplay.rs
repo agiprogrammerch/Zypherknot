@@ -203,9 +203,7 @@ fn attached_outputs() -> Vec<String> {
     text.lines()
         .skip(1)
         .filter_map(|line| {
-            let (_, rest) = line.trim_start().split_once(':')? else {
-                return None;
-            };
+            let (_, rest) = line.trim_start().split_once(':')?;
             let mut parts = rest.split_whitespace();
             let _name = parts.next()?;
             parts.last().map(|s| s.to_string())
