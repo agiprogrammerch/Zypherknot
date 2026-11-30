@@ -1,0 +1,30 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Build output (local .deb builds, artifacts)
+/dist
+*.deb
+*.apk
+*.aab
+*.jar
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+.gradle/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local secrets (signing keys, keystores) never enter the repo
+*.keystore
+*.jks
+keystore.properties
+signing.properties

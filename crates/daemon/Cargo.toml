@@ -1,0 +1,14 @@
+[package]
+name = "zkd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zypherknot Linux host daemon (systemd --user unit)"
+
+[[bin]]
+name = "zkd"
+path = "src/main.rs"
+
+[dependencies]
+zk-core = { path = "../core" }

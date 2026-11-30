@@ -1,0 +1,14 @@
+[package]
+name = "zypherknot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zypherknot CLI (ships as /usr/bin/zypherknot, talks to zkd over the local UDS)"
+
+[[bin]]
+name = "zypherknot"
+path = "src/main.rs"
+
+[dependencies]
+zk-core = { path = "../core" }
