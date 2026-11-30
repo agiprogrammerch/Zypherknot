@@ -231,8 +231,6 @@ async fn reply_complete(stream: &mut DataStream, digest: &str) -> Result<(), Box
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn data_port_is_separate_from_control() {
         assert_ne!(

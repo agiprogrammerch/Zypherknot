@@ -125,7 +125,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(1) {
-                let mut stream = stream.unwrap();
+                let stream = stream.unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();

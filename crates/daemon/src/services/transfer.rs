@@ -143,6 +143,13 @@ impl TransferService {
         digest: &str,
         fingerprint: &str,
     ) -> Result<Transfer, String> {
+        // Reject absurd declared sizes at offer time (disk-fill guard).
+        if size > transfer::MAX_TRANSFER_BYTES {
+            return Err(format!(
+                "file is {size} B; the transfer cap is {} B",
+                transfer::MAX_TRANSFER_BYTES
+            ));
+        }
         // The upload directory may not exist yet on a fresh install.
         if let Err(e) = std::fs::create_dir_all(&self.upload_dir) {
             return Err(format!("cannot create upload dir: {e}"));
@@ -412,6 +419,22 @@ mod tests {
         assert_eq!(transfer.direction, Direction::Outgoing);
         assert_eq!(service.get(&transfer.id).unwrap().name, "photo.png");
         assert_eq!(service.list().len(), 1);
+    }
+
+    #[test]
+    fn incoming_offer_rejects_oversize_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = TransferService::with_upload_dir(dir.path().join("uploads"));
+        let err = service
+            .offer_incoming(
+                "huge.bin",
+                "application/octet-stream",
+                transfer::MAX_TRANSFER_BYTES + 1,
+                &transfer::sha256_hex(&[0u8; 8]),
+                "fp",
+            )
+            .unwrap_err();
+        assert!(err.contains("transfer cap"), "got: {err}");
     }
 
     #[test]

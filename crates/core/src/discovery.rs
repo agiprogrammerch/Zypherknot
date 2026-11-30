@@ -120,6 +120,8 @@ pub mod txt {
     pub const PROTOCOL: &str = "proto";
     /// Human device name.
     pub const NAME: &str = "name";
+    /// Data-plane port (file transfers).
+    pub const DATA_PORT: &str = "dataport";
 }
 
 /// mDNS codec failures (no external error crates — budget).
@@ -408,6 +410,8 @@ pub struct PeerInfo {
     pub session: Option<String>,
     /// Protocol version from the TXT record.
     pub protocol: Option<u32>,
+    /// File data-plane port from the TXT record (M2).
+    pub data_port: Option<u16>,
 }
 
 impl PeerInfo {
@@ -426,6 +430,7 @@ impl PeerInfo {
                         caps: 0,
                         session: None,
                         protocol: None,
+                        data_port: None,
                     });
                 }
                 Record::Txt { name, pairs } if name == instance => {
@@ -436,12 +441,14 @@ impl PeerInfo {
                         caps: 0,
                         session: None,
                         protocol: None,
+                        data_port: None,
                     });
                     for (k, v) in pairs {
                         match k.as_str() {
                             txt::CAPS => p.caps = v.parse().unwrap_or(0),
                             txt::SESSION => p.session = Some(v.clone()),
                             txt::PROTOCOL => p.protocol = v.parse().ok(),
+                            txt::DATA_PORT => p.data_port = v.parse().ok(),
                             _ => {}
                         }
                     }
@@ -653,6 +660,19 @@ mod tests {
         assert_eq!(peer.port, 5000);
         assert_eq!(peer.caps, 0);
         assert!(peer.session.is_none());
+    }
+
+    #[test]
+    fn txt_data_port_roundtrips() {
+        let pairs = vec![
+            (txt::CAPS.to_string(), "7".to_string()),
+            (txt::DATA_PORT.to_string(), "47892".to_string()),
+        ];
+        let packet = build_announce_with_txt("host-a", "host-a.local", 47891, &pairs, None);
+        let records = parse_message(&packet).expect("parses");
+        let peer = PeerInfo::from_records("host-a._zypherknot._tcp.local", &records).unwrap();
+        assert_eq!(peer.data_port, Some(47892));
+        assert_eq!(peer.caps, 7);
     }
 
     #[test]

@@ -113,6 +113,7 @@ impl Supervisor {
             announced_caps.bits(),
             zk_core::discovery::detect_session().as_str(),
             crate::pairing_manager::lan_ip(),
+            self.config.data_port,
         );
         let mdns_announce = tokio::spawn({
             let mdns = self.config.mdns;

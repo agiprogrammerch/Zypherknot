@@ -12,6 +12,7 @@ use zk_core::discovery::{build_announce_with_txt, txt, MDNS_PORT};
 use zk_core::PROTOCOL_VERSION;
 
 /// Announce payload for the host.
+#[allow(clippy::too_many_arguments)]
 pub fn announce_packet(
     instance: &str,
     host: &str,
@@ -19,12 +20,14 @@ pub fn announce_packet(
     caps_bits: u64,
     session: &str,
     addr: Option<[u8; 4]>,
+    data_port: u16,
 ) -> Vec<u8> {
     let pairs = vec![
         (txt::CAPS.to_string(), caps_bits.to_string()),
         (txt::SESSION.to_string(), session.to_string()),
         (txt::PROTOCOL.to_string(), PROTOCOL_VERSION.to_string()),
         (txt::NAME.to_string(), instance.to_string()),
+        (txt::DATA_PORT.to_string(), data_port.to_string()),
     ];
     build_announce_with_txt(instance, host, port, &pairs, addr)
 }
@@ -115,7 +118,8 @@ mod tests {
 
     #[test]
     fn announce_packet_roundtrips_through_codec() {
-        let packet = announce_packet("test-host", "test-host", 47891, 7, "x11", None);
+        let packet =
+            announce_packet("test-host", "test-host", 47891, 7, "x11", None, 47892);
         let records = zk_core::discovery::parse_message(&packet).expect("announce parses");
         let peer = zk_core::discovery::PeerInfo::from_records(
             "test-host._zypherknot._tcp.local",
