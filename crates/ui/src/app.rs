@@ -31,7 +31,7 @@ impl Shared {
     }
 
     /// Human label for the current theme mode.
-    fn theme_label(&self) -> &'static str {
+    pub fn theme_label(&self) -> &'static str {
         match self.theme_choice().as_str() {
             "light" => "Light",
             "dark" => "Dark",
