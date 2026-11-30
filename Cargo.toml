@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100"
 license = "MIT"
+authors = ["Arush Shakya"]
 
 # Memory footprint first: the daemon is always-on, so release builds are
 # small, single-binary, and strip symbols. See docs/MEMORY_BUDGET.md.

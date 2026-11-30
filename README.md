@@ -13,6 +13,10 @@ mirroring, virtual devices, and a seamless cross-device cursor.
 
 - **No cloud, no accounts, no telemetry.** All traffic stays on the LAN, encrypted
   with TLS 1.3. Pairing is zero-trust: manual approval on both devices.
+
+**Owner / developer / maintainer:** Arush Shakya — this identity is authoritative
+for the MIT license, crate metadata, and every future package manifest (deb
+`Maintainer:`, Flatpak maintainer, Android about screen).
 - **Minimum RAM is a design constraint, not an afterthought.** Always-on daemon
   budget: ≤ 12 MB idle. See [`docs/MEMORY_BUDGET.md`](docs/MEMORY_BUDGET.md).
 - **Honest degradation.** Features that the platform genuinely limits (Wayland
