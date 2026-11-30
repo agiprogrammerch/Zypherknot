@@ -420,6 +420,25 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                 }
             }
+            Payload::SpeakerStart(_) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let mut vspk = crate::services::vspk::WirelessSpeaker::new();
+                match vspk.ensure_sink() {
+                    Ok(_) => send(&out_tx, env.msg_id, ack_payload()).await?,
+                    Err(reason) => reply_error(&out_tx, env.msg_id, 15, &reason).await?,
+                }
+            }
+            Payload::SpeakerStop(_) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                // The capture thread stops on drop; nothing to ack beyond ok.
+                send(&out_tx, env.msg_id, ack_payload()).await?;
+            }
             Payload::MediaCommand(command) => {
                 if session.paired_fingerprint.is_none() {
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;

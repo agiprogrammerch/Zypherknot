@@ -109,6 +109,22 @@ impl Supervisor {
             self.config.transfer_dir.clone(),
         ));
 
+        // F15: ensure the virtual speaker sink exists (idempotent).
+        {
+            let mut vspk = crate::services::vspk::WirelessSpeaker::new();
+            match vspk.ensure_sink() {
+                Ok(true) => eprintln!(
+                    "zkd: virtual speaker created ({})",
+                    crate::services::vspk::SINK_NAME
+                ),
+                Ok(false) => eprintln!(
+                    "zkd: virtual speaker already present ({})",
+                    crate::services::vspk::SINK_NAME
+                ),
+                Err(e) => eprintln!("zkd: virtual speaker unavailable: {e}"),
+            }
+        }
+
         // F14: ensure the virtual mic source exists (idempotent).
         {
             let mut vmic = crate::services::vmic::VirtualMic::new();
