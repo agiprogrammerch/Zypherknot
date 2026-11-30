@@ -174,16 +174,25 @@ async fn serve(
 
     let mut offset = resume;
     let mut buffer = vec![0u8; CHUNK_SIZE];
+    let mut sent_any = false;
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }
+        sent_any = true;
         let final_chunk = offset + read as u64 == transfer.size;
         let chunk = chunk(offset, buffer[..read].to_vec(), final_chunk);
         stream.send_envelope(&chunk).await?;
         offset += read as u64;
         state_progress(transfer);
+    }
+    // A zero-byte transfer must still terminate: send an empty final chunk so
+    // the peer's reader doesn't wait for data that will never come.
+    if !sent_any && transfer.size == 0 {
+        stream
+            .send_envelope(&chunk(0, Vec::new(), true))
+            .await?;
     }
 
     // Wait for the peer's verification result.

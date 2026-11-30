@@ -493,6 +493,91 @@ async fn daemon_boot_pair_and_status() {
         other => panic!("expected refusal ack, got {other:?}"),
     }
 
+    // --- M2: host -> device pull path (the serve direction, previously
+    // untested) including the zero-byte edge case -------------------------
+    let downloads = std::env::var("XDG_DOWNLOAD_DIR").unwrap();
+    let uploads = std::path::Path::new(&downloads);
+    let pull_file = uploads.join("pull-me.txt");
+    let pull_bytes = b"served by the host, 26 bytes..".to_vec();
+    std::fs::write(&pull_file, &pull_bytes).unwrap();
+
+    let offer = api(&socket, serde_json::json!({"cmd": "send", "path": pull_file.to_string_lossy()})).await;
+    assert_eq!(offer["ok"], Value::Bool(true));
+    let pull_id = offer["transfer_id"].as_str().unwrap().to_string();
+
+    let pull_tcp = tokio::net::TcpStream::connect(("127.0.0.1", data_port)).await.unwrap();
+    let pull_tls = connector
+        .connect(server_name().unwrap(), pull_tcp)
+        .await
+        .unwrap();
+    let mut pull_stream = ControlStream::new(pull_tls);
+    pull_stream
+        .send_envelope(&zk_core::protocol::Envelope {
+            msg_id: 0,
+            kind: zk_core::protocol::Kind::Request as i32,
+            sent_at_ms: 0,
+            payload: Some(zk_core::protocol::Payload::FileChannelHello(
+                zk_core::protocol::FileChannelHello {
+                    transfer_id: pull_id,
+                    peer_sends: false,
+                    resume_offset: 0,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+    let mut received: Vec<u8> = Vec::new();
+    loop {
+        let Some(env) = pull_stream.recv_envelope().await.unwrap() else {
+            break;
+        };
+        match env.payload {
+            Some(zk_core::protocol::Payload::FileChunk(c)) => {
+                received.extend_from_slice(c.data.as_ref());
+                if c.r#final {
+                    break;
+                }
+            }
+            other => panic!("expected chunks, got {other:?}"),
+        }
+    }
+    assert_eq!(received, pull_bytes, "the pulled file must match byte-for-byte");
+
+    // A zero-byte file must still terminate the stream (empty final chunk).
+    let empty_file = uploads.join("empty.txt");
+    std::fs::write(&empty_file, b"").unwrap();
+    let offer_empty = api(&socket, serde_json::json!({"cmd": "send", "path": empty_file.to_string_lossy()})).await;
+    let empty_id = offer_empty["transfer_id"].as_str().unwrap().to_string();
+    let empty_tcp = tokio::net::TcpStream::connect(("127.0.0.1", data_port)).await.unwrap();
+    let empty_tls = connector
+        .connect(server_name().unwrap(), empty_tcp)
+        .await
+        .unwrap();
+    let mut empty_stream = ControlStream::new(empty_tls);
+    empty_stream
+        .send_envelope(&zk_core::protocol::Envelope {
+            msg_id: 0,
+            kind: zk_core::protocol::Kind::Request as i32,
+            sent_at_ms: 0,
+            payload: Some(zk_core::protocol::Payload::FileChannelHello(
+                zk_core::protocol::FileChannelHello {
+                    transfer_id: empty_id,
+                    peer_sends: false,
+                    resume_offset: 0,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+    let empty_env = empty_stream.recv_envelope().await.unwrap().unwrap();
+    match empty_env.payload {
+        Some(zk_core::protocol::Payload::FileChunk(c)) => {
+            assert!(c.r#final, "empty file must send a final chunk");
+            assert!(c.data.is_empty());
+        }
+        other => panic!("expected final chunk, got {other:?}"),
+    }
+
     handle.abort();
     let _ = std::fs::remove_file(&socket);
 }

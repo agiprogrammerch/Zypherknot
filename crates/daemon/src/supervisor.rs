@@ -199,12 +199,17 @@ impl Supervisor {
 
         let ticker = tokio::spawn({
             let pairing = pairing.clone();
+            let transfers = transfers.clone();
             async move {
                 loop {
                     tokio::time::sleep(TICK).await;
                     let expired = pairing.lock().await.expire_stale();
                     if expired > 0 {
                         eprintln!("zkd: expired {expired} stale pairing(s)");
+                    }
+                    let stale = transfers.expire_stale();
+                    if stale > 0 {
+                        eprintln!("zkd: expired {stale} stale transfer(s)");
                     }
                 }
             }
