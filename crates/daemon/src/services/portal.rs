@@ -105,7 +105,7 @@ impl Portal {
 
     /// Revoke a token.
     pub fn revoke(&self, secret: &str) -> bool {
-        let mut tokens = self.tokens.lock().expect("portal mutex");
+        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         let before = tokens.len();
         tokens.retain(|t| t.secret != secret);
         before != tokens.len()
@@ -113,7 +113,7 @@ impl Portal {
 
     /// Active (unexpired) tokens, for the GUI.
     pub fn active(&self) -> Vec<Token> {
-        let tokens = self.tokens.lock().expect("portal mutex");
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         tokens
             .iter()
             .filter(|t| !t.is_expired(DEFAULT_TTL))

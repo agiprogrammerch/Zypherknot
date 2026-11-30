@@ -29,6 +29,18 @@ pub fn action_index(key: &str) -> Option<usize> {
     key.strip_prefix("zypherknot-")?.parse::<usize>().ok()
 }
 
+/// Shape of the freedesktop Notify argument tuple.
+pub type NotifyArgs<'a> = (
+    String,
+    u32,
+    String,
+    String,
+    String,
+    Vec<String>,
+    HashMap<String, Value<'a>>,
+    i32,
+);
+
 /// The `(summary, body, actions)` triple posted to the desktop for a push.
 ///
 /// Pure + testable: the shell-facing call takes exactly these values.
@@ -67,18 +79,7 @@ impl DesktopNotification {
 /// Build the Notify argument tuple the session bus expects.
 ///
 /// Kept as plain values so the pure part is unit-testable without a bus.
-pub fn notify_args(
-    notification: &DesktopNotification,
-) -> (
-    String,        // app_name
-    u32,           // replaces_id
-    String,        // app_icon
-    String,        // summary
-    String,        // body
-    Vec<String>,   // actions (key, label, ...)
-    HashMap<String, Value<'static>>, // hints (empty; the shell picks defaults)
-    i32,           // expire_timeout
-) {
+pub fn notify_args(notification: &DesktopNotification) -> NotifyArgs<'_> {
     let mut actions: Vec<String> = Vec::with_capacity(notification.actions.len() * 2);
     for (key, label) in &notification.actions {
         actions.push(key.clone());

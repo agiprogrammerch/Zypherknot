@@ -193,7 +193,7 @@ fn decode_name(packet: &[u8], pos: usize) -> Result<(String, usize), MdnsError> 
                 if cursor + 1 >= packet.len() {
                     return Err(MdnsError::TruncatedRecord { section: "name" });
                 }
-                let pointer = (((n & 0x3F) as usize) << 8) | packet[cursor + 1] as usize;
+                let pointer = ((n & 0x3F) << 8) | packet[cursor + 1] as usize;
                 if consumed == 0 {
                     consumed = 2;
                 }

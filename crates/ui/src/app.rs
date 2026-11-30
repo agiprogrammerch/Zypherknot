@@ -181,7 +181,7 @@ fn render(page: &str, container: &gtk::Box, response: &Value) {
             )));
             label.add_css_class("dim-label");
             label.set_wrap(true);
-            fill_list_box(&list, &[], &format!("{short}"));
+            fill_list_box(&list, &[], short);
         }
         return;
     }

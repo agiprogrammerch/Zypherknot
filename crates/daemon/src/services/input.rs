@@ -617,7 +617,7 @@ unsafe fn run_command(
             clicks,
         } => {
             let x_button = x_button_for(button);
-            for _ in 0..clicks.max(1).min(3) {
+            for _ in 0..clicks.clamp(1, 3) {
                 (xtest.XTestFakeButtonEvent)(display, x_button, pressed as i32, 0);
             }
             (xlib.XFlush)(display);

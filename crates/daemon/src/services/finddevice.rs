@@ -75,7 +75,7 @@ fn tone_wav(seconds: f32) -> Vec<u8> {
 
     // Alternating 880 Hz / 660 Hz tones, half amplitude (no clipping).
     for i in 0..samples {
-        let freq = if (i / (RATE / 4)) % 2 == 0 { 880.0 } else { 660.0 };
+        let freq = if (i / (RATE / 4)).is_multiple_of(2) { 880.0 } else { 660.0 };
         let value = (0.5 * 16384.0 * (2.0 * std::f32::consts::PI * freq * i as f32 / RATE as f32))
             as i16;
         wav.extend_from_slice(&value.to_le_bytes());

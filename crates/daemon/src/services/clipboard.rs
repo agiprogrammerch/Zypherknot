@@ -214,7 +214,7 @@ impl ClipboardService {
     /// Record a host-originated payload, assigning the next revision.
     pub fn record_local(&self, payload: &ClipPayload) -> ClipEntry {
         let now = clipip_now_ms();
-        let mut history = self.history.lock().expect("clipboard history mutex");
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         match history.push(payload.clone(), now) {
             Some(entry) => entry,
             None => history
@@ -231,7 +231,7 @@ impl ClipboardService {
     /// Record a payload attributed to a device revision (echo dedup).
     pub fn record(&self, payload: &ClipPayload, revision: u32) -> ClipEntry {
         let now = clipip_now_ms();
-        let mut history = self.history.lock().expect("clipboard history mutex");
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         history.push_remote(payload.clone(), revision, now)
     }
 
@@ -245,7 +245,7 @@ impl ClipboardService {
 
     /// History length (status output).
     pub fn history_len(&self) -> usize {
-        self.history.lock().expect("clipboard history mutex").len()
+        self.history.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -506,10 +506,10 @@ unsafe fn pick_target(
         })
         .collect();
 
-    if atoms_list.iter().any(|a| *a == atoms.utf8) {
+    if atoms_list.contains(&atoms.utf8) {
         return Some(atoms.utf8);
     }
-    if atoms_list.iter().any(|a| *a == atoms.string) {
+    if atoms_list.contains(&atoms.string) {
         return Some(atoms.string);
     }
     atoms_list
@@ -641,12 +641,15 @@ unsafe fn serve_request(
         served = change_property(
             xlib,
             display,
-            req.requestor,
-            req.property,
-            atoms.atom,
-            32,
-            list.as_ptr() as *const u8,
-            list.len(),
+            PropertyWrite {
+                window: req.requestor,
+                property: req.property,
+                type_: atoms.atom,
+                format: 32,
+                data: unsafe {
+                    std::slice::from_raw_parts(list.as_ptr() as *const u8, list.len() * 4)
+                },
+            },
         );
     } else if let Some(payload) = current {
         match payload {
@@ -654,12 +657,13 @@ unsafe fn serve_request(
                 served = change_property(
                     xlib,
                     display,
-                    req.requestor,
-                    req.property,
-                    target,
-                    8,
-                    text.as_ptr(),
-                    text.len(),
+                    PropertyWrite {
+                        window: req.requestor,
+                        property: req.property,
+                        type_: target,
+                        format: 8,
+                        data: text.as_bytes(),
+                    },
                 );
             }
             ClipPayload::Image { mime, data } => {
@@ -668,12 +672,13 @@ unsafe fn serve_request(
                         served = change_property(
                             xlib,
                             display,
-                            req.requestor,
-                            req.property,
-                            target,
-                            8,
-                            data.as_ptr(),
-                            data.len(),
+                            PropertyWrite {
+                                window: req.requestor,
+                                property: req.property,
+                                type_: target,
+                                format: 8,
+                                data,
+                            },
                         );
                     }
                 }
@@ -702,28 +707,32 @@ unsafe fn serve_request(
 }
 
 /// ChangeProperty wrapper (property 0 means "None" — a refusal reply).
-unsafe fn change_property(
-    xlib: &x11_dl::xlib::Xlib,
-    display: *mut x11_dl::xlib::Display,
+/// X11 property write, bundled to keep the FFI call readable.
+struct PropertyWrite<'a> {
     window: x11_dl::xlib::Window,
     property: x11_dl::xlib::Atom,
     type_: x11_dl::xlib::Atom,
     format: std::os::raw::c_int,
-    data: *const u8,
-    len: usize,
+    data: &'a [u8],
+}
+
+unsafe fn change_property(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    write: PropertyWrite<'_>,
 ) -> bool {
-    if property == 0 {
+    if write.property == 0 {
         return false;
     }
     (xlib.XChangeProperty)(
         display,
-        window,
-        property,
-        type_,
-        format,
+        write.window,
+        write.property,
+        write.type_,
+        write.format,
         0, // PropModeReplace
-        data,
-        len as std::os::raw::c_int,
+        write.data.as_ptr(),
+        write.data.len() as std::os::raw::c_int,
     );
     true
 }

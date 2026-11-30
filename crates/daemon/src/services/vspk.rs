@@ -102,7 +102,7 @@ impl Drop for WirelessSpeaker {
                 // names the modules we added.
                 let mut columns = line.split('\t');
                 let module_id = columns.next().unwrap_or_default().to_string();
-                let argument = columns.last().unwrap_or_default();
+                let argument = columns.next_back().unwrap_or_default();
                 if argument.contains(SINK_NAME) {
                     let _ = pactl(&["unload-module", module_id.trim()]);
                 }
@@ -146,7 +146,7 @@ impl CaptureHandle {
                 break;
             }
             let mut samples = Vec::with_capacity(read / 2);
-            for chunk in buffer[..read].chunks_exact(2) {
+            for chunk in buffer[..read].as_chunks::<2>().0 {
                 samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
             }
             on_frame(PcmFrame { samples });

@@ -43,8 +43,6 @@ pub struct ListenerState {
     pub input: Arc<crate::services::input::HostInput>,
 }
 
-/// Writer half used by the session and by feature pushes.
-
 /// Accept loop: runs until the task is cancelled.
 pub async fn run(state: ListenerState) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(state.socket_addr()).await?;
@@ -128,6 +126,14 @@ async fn handle_peer(
             reply_error(&out_tx, env.msg_id, 1, "empty envelope").await?;
             continue;
         };
+        // Choke point: pairing, liveness and errors are the only messages an
+        // unpaired peer may send. Everything else (clipboard, files, input,
+        // power, tasks, media) requires the pairing this session established.
+        // This is a single gate so no new feature arm can forget its check.
+        if session.paired_fingerprint.is_none() && !pre_pair_allowed(&payload) {
+            reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+            continue;
+        }
         match payload {
             Payload::PairRequest(request) => {
                 handle_pair_request(&out_tx, env.msg_id, request, state, &mut session, &mut guard)
@@ -714,7 +720,7 @@ async fn handle_pair_request(
 
     match outcome {
         PairOutcome::AlreadyPaired | PairOutcome::ApprovedViaCode => {
-            let sas = sas_token(&state.identity.fingerprint(), &client_fp);
+            let sas = sas_token(state.identity.fingerprint(), &client_fp);
             if matches!(outcome, PairOutcome::ApprovedViaCode) {
                 let _ = state.pairing.lock().await.store_touch(&client_fp);
             }
@@ -874,6 +880,20 @@ async fn reply_with_result(
             reply_error(out, in_response_to, 10, &reason).await
         }
     }
+}
+
+/// Payloads an unpaired peer may send (pairing, liveness, errors).
+fn pre_pair_allowed(payload: &Payload) -> bool {
+    matches!(
+        payload,
+        Payload::PairRequest(_)
+            | Payload::PairApprove(_)
+            | Payload::PairReject(_)
+            | Payload::Hello(_)
+            | Payload::Ping(_)
+            | Payload::Pong(_)
+            | Payload::Error(_)
+    )
 }
 
 /// Queue an error envelope (codes are stable strings for clients to switch on).

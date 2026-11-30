@@ -44,27 +44,27 @@ pub struct Connection {
 impl Connection {
     /// Record the device's latest call state.
     pub fn set_call(&self, call: crate::services::calls::CallState) {
-        *self.call.lock().expect("call mutex") = Some(call);
+        *self.call.lock().unwrap_or_else(|e| e.into_inner()) = Some(call);
     }
 
     /// Clear the device's call state.
     pub fn clear_call(&self) {
-        *self.call.lock().expect("call mutex") = None;
+        *self.call.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Record the device's latest battery report.
     pub fn set_battery(&self, battery: zk_core::protocol::Battery) {
-        *self.battery.lock().expect("battery mutex") = Some(battery);
+        *self.battery.lock().unwrap_or_else(|e| e.into_inner()) = Some(battery);
     }
 
     /// Snapshot of the device's latest call state.
     pub fn call_state(&self) -> Option<crate::services::calls::CallState> {
-        *self.call.lock().expect("call mutex")
+        *self.call.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Snapshot of the device's latest battery report.
     pub fn battery(&self) -> Option<zk_core::protocol::Battery> {
-        self.battery.lock().expect("battery mutex").clone()
+        *self.battery.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -98,7 +98,7 @@ impl Connections {
 
     /// Register a connection (replacing any stale one for the same device).
     pub fn register(&self, connection: Connection) -> bool {
-        let mut live = self.live.lock().expect("connections mutex");
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if live.len() >= MAX_DEVICES && !live.contains_key(&connection.fingerprint) {
             return false; // registry full; the caller should drop the session
         }
@@ -108,7 +108,7 @@ impl Connections {
 
     /// Record a device call state on a live connection.
     pub fn set_call(&self, fingerprint: &str, call: crate::services::calls::CallState) {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(connection) = live.get(fingerprint) {
             connection.set_call(call);
         }
@@ -116,7 +116,7 @@ impl Connections {
 
     /// Clear a device's call state.
     pub fn clear_call(&self, fingerprint: &str) {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(connection) = live.get(fingerprint) {
             connection.clear_call();
         }
@@ -124,7 +124,7 @@ impl Connections {
 
     /// Record a device battery report on a live connection.
     pub fn set_battery(&self, fingerprint: &str, battery: zk_core::protocol::Battery) {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(connection) = live.get(fingerprint) {
             connection.set_battery(battery);
         }
@@ -132,7 +132,7 @@ impl Connections {
 
     /// Snapshot of a live connection by fingerprint (cloned: no guard escape).
     pub fn find(&self, fingerprint: &str) -> Option<ConnectionSnapshot> {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.get(fingerprint).map(|c| ConnectionSnapshot {
             fingerprint: c.fingerprint.clone(),
             name: c.name.clone(),
@@ -161,7 +161,7 @@ impl Connections {
 
     /// Number of live connections.
     pub fn len(&self) -> usize {
-        self.live.lock().expect("connections mutex").len()
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// Snapshot of (fingerprint, name, battery, call) for the dashboards.
@@ -188,7 +188,7 @@ impl Connections {
 
     /// Send an envelope to one device. Ok(false) when it is not connected.
     pub fn send_to(&self, fingerprint: &str, envelope: Envelope) -> Result<bool, String> {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         match live.get(fingerprint) {
             Some(c) => {
                 c.tx.send(envelope).map_err(|e| e.to_string())?;
@@ -200,7 +200,7 @@ impl Connections {
 
     /// Broadcast an envelope to all connected devices; returns delivered count.
     pub fn send_all(&self, envelope: Envelope) -> usize {
-        let live = self.live.lock().expect("connections mutex");
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let mut delivered = 0;
         for connection in live.values() {
             if connection.tx.send(envelope.clone()).is_ok() {

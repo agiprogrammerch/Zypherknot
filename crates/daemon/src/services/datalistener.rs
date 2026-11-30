@@ -114,11 +114,14 @@ async fn receive(
         .into());
     }
 
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .read(true)
-        .open(&transfer.path)?;
+    // A fresh transfer must start from an empty file: a stale `.part` with
+    // more bytes than `resume` would otherwise leave a corrupt tail behind.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).read(true).create(true);
+    if resume == 0 {
+        options.truncate(true);
+    }
+    let mut file = options.open(&transfer.path)?;
     file.seek(SeekFrom::Start(resume))?;
 
     let mut final_received = false;

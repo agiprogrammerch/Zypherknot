@@ -83,7 +83,7 @@ pub async fn execute(action: PowerAction) -> Result<(), String> {
     let path = "/org/freedesktop/login1";
     let interface = "org.freedesktop.login1.Manager";
 
-    let ack: () = connection
+    connection
         .call_method(
             Some(destination),
             path,
@@ -92,12 +92,8 @@ pub async fn execute(action: PowerAction) -> Result<(), String> {
             &true, // interactive: logind may show a polkit dialog
         )
         .await
-        .map_err(|e| format!("logind refused {}: {e}", action.manager_method()))?
-        .body()
-        .deserialize()
-        .unwrap_or(());
+        .map_err(|e| format!("logind refused {}: {e}", action.manager_method()))?;
 
-    let _ = ack;
     Ok(())
 }
 

@@ -60,10 +60,9 @@ pub struct Transfer {
 impl Transfer {
     /// Progress as a percentage (0..=100).
     pub fn percent(&self) -> u8 {
-        if self.size == 0 {
-            100
-        } else {
-            ((self.received.min(self.size) * 100) / self.size) as u8
+        match self.size.checked_div(1) {
+            Some(0) | None => 100,
+            Some(_) => ((self.received.min(self.size) * 100) / self.size) as u8,
         }
     }
 }
@@ -156,7 +155,7 @@ impl TransferService {
         }
         let safe = transfer::safe_filename(name);
         let final_path = transfer::unique_path(&self.upload_dir, &safe);
-        Ok(self.register(Transfer {
+        self.register(Transfer {
             id: new_transfer_id(),
             name: safe,
             mime: mime.to_string(),
@@ -168,19 +167,19 @@ impl TransferService {
             final_path: Some(final_path),
             received: 0,
             created: Instant::now(),
-        })?)
+        })
     }
 
     /// Insert a transfer, consuming ownership of the id.
     fn register(&self, transfer: Transfer) -> Result<Transfer, String> {
-        let mut transfers = self.transfers.lock().expect("transfer mutex");
+        let mut transfers = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
         transfers.insert(transfer.id.clone(), transfer.clone());
         Ok(transfer)
     }
 
     /// Look up a transfer by id.
     pub fn get(&self, id: &str) -> Option<Transfer> {
-        self.transfers.lock().expect("transfer mutex").get(id).cloned()
+        self.transfers.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
     }
 
     /// All live transfers (for the CLI).
@@ -198,12 +197,12 @@ impl TransferService {
 
     /// Forget a transfer (after completion or failure).
     pub fn remove(&self, id: &str) {
-        self.transfers.lock().expect("transfer mutex").remove(id);
+        self.transfers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     /// Drop expired offers that never started.
     pub fn expire_stale(&self) -> usize {
-        let mut transfers = self.transfers.lock().expect("transfer mutex");
+        let mut transfers = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
         let before = transfers.len();
         transfers.retain(|_, t| t.created.elapsed() < OFFER_TTL || t.received > 0);
         before - transfers.len()
@@ -211,7 +210,7 @@ impl TransferService {
 
     /// Record received bytes (progress reporting).
     pub fn add_received(&self, id: &str, bytes: u64) {
-        if let Some(transfer) = self.transfers.lock().expect("transfer mutex").get_mut(id) {
+        if let Some(transfer) = self.transfers.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
             transfer.received += bytes;
         }
     }
@@ -330,7 +329,7 @@ fn new_transfer_id() -> String {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
-    hasher.write_u128(0x5A79_4845 as u128); // 'ZYPH'
+    hasher.write_u128(0x5A79_4845_u128); // 'ZYPH'
     let material = format!(
         "{}:{}",
         hasher.finish(),

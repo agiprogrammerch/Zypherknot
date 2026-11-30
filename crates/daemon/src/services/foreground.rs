@@ -148,7 +148,7 @@ pub fn detect() -> Option<ForegroundApp> {
         let active = get_window_property(&xlib, display, root, "_NET_ACTIVE_WINDOW")?;
         // WM_CLASS is "instance\0class\0" — the class matches .desktop ids.
         let app_id = get_window_text(&xlib, display, active, "WM_CLASS")
-            .map(|raw| wm_class(raw))
+            .map(wm_class)
             .unwrap_or_default();
         let title = get_window_text(&xlib, display, active, "_NET_WM_NAME").unwrap_or_default();
         (xlib.XCloseDisplay)(display);
@@ -249,9 +249,7 @@ unsafe fn get_window_text(
 
 /// WM_CLASS payload ("instance\0class") -> the class value, lowercased.
 fn wm_class(raw: String) -> String {
-    raw.split('\0')
-        .filter(|part| !part.is_empty())
-        .next_back()
+    raw.split('\0').rfind(|part| !part.is_empty())
         .unwrap_or_default()
         .to_ascii_lowercase()
 }

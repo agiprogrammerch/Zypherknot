@@ -152,7 +152,7 @@ impl PairingManager {
 
     /// Approve a pending pairing by client fingerprint (CLI action).
     pub fn approve_pending(&mut self, fingerprint: &str) -> Result<String, String> {
-        let mut pending = self.pending.lock().expect("pairing mutex");
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let Some(index) = pending
             .iter()
             .position(|s| s.peer_fingerprint() == fingerprint)
@@ -173,7 +173,7 @@ impl PairingManager {
 
     /// Reject a pending pairing by fingerprint.
     pub fn reject_pending(&mut self, fingerprint: &str) -> Result<(), String> {
-        let mut pending = self.pending.lock().expect("pairing mutex");
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let Some(index) = pending
             .iter()
             .position(|s| s.peer_fingerprint() == fingerprint)
@@ -205,7 +205,7 @@ impl PairingManager {
 
     /// Expire stale pending sessions (called by the supervisor tick).
     pub fn expire_stale(&mut self) -> usize {
-        let mut pending = self.pending.lock().expect("pairing mutex");
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let mut expired = 0;
         for session in pending.iter_mut() {
             if session.is_expired() {

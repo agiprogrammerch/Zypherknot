@@ -493,6 +493,57 @@ async fn daemon_boot_pair_and_status() {
         other => panic!("expected refusal ack, got {other:?}"),
     }
 
+    // --- SECURITY: unpaired peers must not read clipboard history ---------
+    // (Regression test: ClipPullRequest used to be served before pairing.)
+    let tcp_guest = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls_guest = connector
+        .connect(server_name().unwrap(), tcp_guest)
+        .await
+        .unwrap();
+    let mut guest = ControlStream::new(tls_guest);
+    guest
+        .send_envelope(&zk_core::protocol::request(
+            50,
+            Payload::ClipPullRequest(zk_core::protocol::ClipPullRequest {
+                max_items: 50,
+                since_revision: 0,
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused_guest = guest.recv_envelope().await.unwrap().unwrap();
+    match refused_guest.payload {
+        Some(Payload::Error(info)) => assert_eq!(info.code, 3, "must be 'not paired'"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // A battery report must not be accepted before pairing either.
+    guest
+        .send_envelope(&zk_core::protocol::request(
+            51,
+            Payload::Battery(zk_core::protocol::Battery {
+                level_percent: 100,
+                charging: false,
+                temperature_c: 0,
+                low: false,
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused_battery = guest.recv_envelope().await.unwrap().unwrap();
+    match refused_battery.payload {
+        Some(Payload::Error(info)) => assert_eq!(info.code, 3),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // Ping stays allowed pre-pair (liveness).
+    guest
+        .send_envelope(&zk_core::protocol::request(52, Payload::Ping(zk_core::protocol::Ping { nonce: 5 })))
+        .await
+        .unwrap();
+    match guest.recv_envelope().await.unwrap().unwrap().payload {
+        Some(Payload::Pong(p)) => assert_eq!(p.nonce, 5),
+        other => panic!("expected a pong, got {other:?}"),
+    }
+
     // --- M2: host -> device pull path (the serve direction, previously
     // untested) including the zero-byte edge case -------------------------
     let downloads = std::env::var("XDG_DOWNLOAD_DIR").unwrap();
