@@ -11,6 +11,7 @@ pub mod foreground;
 pub mod input;
 pub mod power;
 pub mod listen;
+pub mod media;
 pub mod localapi;
 pub mod notifications;
 pub mod datalistener;

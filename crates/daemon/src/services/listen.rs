@@ -401,6 +401,37 @@ async fn handle_peer(
                     }
                 }
             }
+            Payload::MediaCommand(command) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let Some(action) = crate::services::media::MediaCommand::from_wire(command.which) else {
+                    reply_error(&out_tx, env.msg_id, 14, "unknown media command").await?;
+                    continue;
+                };
+                match crate::services::media::command(action, &Default::default()).await {
+                    Ok(()) => send(
+                        &out_tx,
+                        env.msg_id,
+                        ack_payload(),
+                    )
+                    .await?,
+                    Err(reason) => {
+                        reply_error(&out_tx, env.msg_id, 14, &reason).await?;
+                    }
+                }
+            }
+            Payload::VolumeCommand(vol) => {
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                match crate::services::media::set_volume(&vol.device, vol.percent) {
+                    Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
+                    Err(reason) => reply_error(&out_tx, env.msg_id, 14, &reason).await?,
+                }
+            }
             Payload::CallState(call_state) => {
                 // F10: the device reports its call state; record it for the
                 // desktop UI/CLI (paired traffic only).
@@ -532,6 +563,14 @@ async fn handle_peer(
             }
         }
     }
+}
+
+/// Generic ack payload.
+fn ack_payload() -> Payload {
+    Payload::Error(zk_core::protocol::ErrorInfo {
+        code: 0,
+        message: "ok".into(),
+    })
 }
 
 /// Display name of the paired device on this session.

@@ -305,6 +305,44 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
             }
         }
+        "players" => {
+            match crate::services::media::snapshot().await {
+                Ok(players) => json!({
+                    "ok": true,
+                    "players": players.iter().map(|p| json!({
+                        "identity": p.identity, "playing": p.playing,
+                    })).collect::<Vec<_>>(),
+                }),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
+        "media" => {
+            let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let command = match action {
+                "play-pause" => Some(crate::services::media::MediaCommand::PlayPause),
+                "next" => Some(crate::services::media::MediaCommand::Next),
+                "previous" => Some(crate::services::media::MediaCommand::Previous),
+                "stop" => Some(crate::services::media::MediaCommand::Stop),
+                other => {
+                    return json!({"ok": false, "error": format!("unknown media action '{other}'")})
+                }
+            };
+            let Some(command) = command else {
+                return json!({"ok": false, "error": "missing action"});
+            };
+            match crate::services::media::command(command, &Default::default()).await {
+                Ok(()) => json!({"ok": true}),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
+        "volume" => {
+            let percent = request.get("percent").and_then(Value::as_i64).unwrap_or(50) as i32;
+            let sink = request.get("sink").and_then(Value::as_str).unwrap_or("").to_string();
+            match crate::services::media::set_volume(&sink, percent) {
+                Ok(()) => json!({"ok": true, "percent": percent}),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
         "calls" => {
             // F10: active calls across connected devices.
             let items: Vec<Value> = state
