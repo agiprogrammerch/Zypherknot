@@ -109,6 +109,38 @@ impl Supervisor {
             self.config.transfer_dir.clone(),
         ));
 
+        // F7: foreground-app watcher (X11/EWMH) driving smart context buttons.
+        let foreground_task = tokio::spawn({
+            let connections = connections.clone();
+            async move {
+                let mut last = String::new();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let Some(app) = crate::services::foreground::detect() else {
+                        continue; // no X display: nothing to report
+                    };
+                    if app.app_id.is_empty() || app.app_id == last {
+                        continue;
+                    }
+                    last = app.app_id.clone();
+                    let envelope = zk_core::protocol::Envelope {
+                        msg_id: 0,
+                        kind: zk_core::protocol::Kind::Event as i32,
+                        sent_at_ms: clipboard::clipip_now_ms(),
+                        payload: Some(zk_core::protocol::Payload::ForegroundApp(
+                            zk_core::protocol::ForegroundApp {
+                                app_id: app.app_id,
+                                title: app.title,
+                            },
+                        )),
+                    };
+                    if connections.send_all(envelope) > 0 {
+                        eprintln!("zkd: foreground app -> {last}");
+                    }
+                }
+            }
+        });
+
         // --- services -------------------------------------------------------
         let announce_packet = announce::announce_packet(
             &self.config.device_name,
@@ -245,6 +277,7 @@ impl Supervisor {
         local_api.abort();
         ticker.abort();
         battery_task.abort();
+        foreground_task.abort();
         data_task.abort();
         actions_task.abort();
         watch_task.abort();

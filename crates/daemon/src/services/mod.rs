@@ -6,6 +6,7 @@ pub mod battery;
 pub mod browser;
 pub mod clipboard;
 pub mod finddevice;
+pub mod foreground;
 pub mod input;
 pub mod power;
 pub mod listen;

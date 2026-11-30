@@ -305,6 +305,22 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
             }
         }
+        "foreground" => {
+            // F7: what the smart-context-buttons system currently sees.
+            let detected = tokio::task::spawn_blocking(crate::services::foreground::detect)
+                .await
+                .ok()
+                .flatten();
+            match detected {
+                Some(app) => json!({
+                    "ok": true,
+                    "app_id": app.app_id,
+                    "title": app.title,
+                    "buttons": state_context_buttons(&app),
+                }),
+                None => json!({"ok": false, "error": "no foreground app (no X display?)"}),
+            }
+        }
         "procs" => {
             let rows = tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
                 .await
@@ -566,6 +582,16 @@ fn clip_event(revision: u32) -> zk_core::protocol::Envelope {
             zk_core::protocol::ClipEvent { revision },
         )),
     }
+}
+
+/// Context buttons for an app, from the built-in packs.
+fn state_context_buttons(app: &crate::services::foreground::ForegroundApp) -> Value {
+    let rules = crate::services::foreground::ContextRules::builtin();
+    rules
+        .buttons_for(&app.app_id)
+        .iter()
+        .map(|b| json!({"id": b.id, "label": b.label, "key": b.key}))
+        .collect()
 }
 
 /// Aggregate status for the CLI banner.

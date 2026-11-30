@@ -229,6 +229,25 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "foreground" => {
+            let response = client::call(&json!({"cmd": "foreground"})).map_err(|e| e.to_string())?;
+            match response["ok"].as_bool() {
+                Some(true) => {
+                    out(format!(
+                        "app: {} ({})",
+                        response["app_id"].as_str().unwrap_or("?"),
+                        response["title"].as_str().unwrap_or("")
+                    ));
+                    if let Some(list) = response["buttons"].as_array() {
+                        for b in list {
+                            out(format!("  · {} [{}]", b["label"].as_str().unwrap_or("?"), b["key"].as_i64().unwrap_or(0)));
+                        }
+                    }
+                }
+                _ => return Err(response["error"].as_str().unwrap_or("no foreground app").into()),
+            }
+            Ok(())
+        }
         "procs" => {
             let response = client::call(&json!({"cmd": "procs"})).map_err(|e| e.to_string())?;
             out(format!("{} processes", response["total"].as_u64().unwrap_or(0)));
@@ -486,6 +505,7 @@ COMMANDS:
     scroll <steps>         Scroll (negative = up)
     move <x> <y>           Move the pointer (--relative for a trackpad)
     power <action>         Host power: off|reboot|sleep|hibernate|lock [--now]
+    foreground             Foreground app + context buttons (F7)
     procs                  List host processes (F9)
     kill --pid <n>         Terminate a host process [--force]
     browse [path]          Browse the upload directory (F9)
