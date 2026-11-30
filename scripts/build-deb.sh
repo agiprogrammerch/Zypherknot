@@ -54,6 +54,9 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
 
 install -Dm755 "$ROOT/target/release/zkd"          "$STAGE/usr/bin/zkd"
 install -Dm755 "$ROOT/target/release/zypherknot"   "$STAGE/usr/bin/zypherknot"
+install -Dm755 "$ROOT/target/release/zypherknot-ui" "$STAGE/usr/bin/zypherknot-ui"
+install -Dm644 "$ROOT/packaging/desktop/zypherknot-ui.desktop" \
+                 "$STAGE/usr/share/applications/zypherknot-ui.desktop"
 install -Dm644 "$ROOT/packaging/systemd/zypherknotd.service" \
                  "$STAGE/usr/lib/systemd/user/zypherknotd.service"
 install -Dm644 "$ROOT/packaging/polkit/org.freedesktop.login1.rules" \
@@ -70,12 +73,13 @@ Homepage: https://github.com/zypherknot/zypherknot
 Section: net
 Priority: optional
 Installed-Size: 3072
-Depends: libc6 (>= 2.35)
+Depends: libc6 (>= 2.35), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.6)
 Description: Local-first cross-device ecosystem (Linux host daemon)
  Zypherknot connects Android devices to this machine over the local
  network: TLS 1.3 control plane, zero-cloud, zero-account pairing via
  QR + short authentication string. This package ships the host daemon
- (zkd, a systemd user service) and the zypherknot CLI.
+ (zkd, a systemd user service), the zypherknot CLI, and the GNOME UI
+ (GTK4 + libadwaita).
 EOF
 
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'

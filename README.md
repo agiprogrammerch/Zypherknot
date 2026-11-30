@@ -58,6 +58,17 @@ sudo dpkg -i dist/zypherknot_0.1.0_amd64.deb
 systemctl --user enable --now zypherknotd
 ```
 
+Linux UI — GNOME client (GTK4 + libadwaita, Rust):
+
+```sh
+cargo run -p zypherknot-ui      # talks to zkd over the local Unix socket
+```
+
+Building it needs the GTK4 dev packages (`libgtk-4-dev libadwaita-1-dev`
+and their dependencies); the resulting binary only needs the runtime libs
+every GNOME desktop already ships. GNOME is the target — X11 sessions work
+through GTK but are untested.
+
 Android APK — built by GitHub Actions (`.github/workflows/android.yml`);
 locally, with an Android SDK present:
 

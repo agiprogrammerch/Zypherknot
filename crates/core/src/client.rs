@@ -109,6 +109,11 @@ pub fn call(request: &serde_json::Value) -> Result<serde_json::Value, ClientErro
     Ok(response)
 }
 
+
+/// Serializes the env-var-dependent tests (process-global `ZYPCHERKNOT_SOCKET`).
+#[cfg(test)]
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +148,7 @@ mod tests {
 
     #[test]
     fn call_returns_daemon_answer() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let socket = spawn_fake_daemon(dir.path());
         std::env::set_var("ZYPCHERKNOT_SOCKET", &socket);
@@ -155,6 +161,7 @@ mod tests {
 
     #[test]
     fn call_reports_missing_daemon() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var(
             "ZYPCHERKNOT_SOCKET",
@@ -175,6 +182,7 @@ mod tests {
 
     #[test]
     fn call_surfaces_daemon_rejection() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("reject.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();

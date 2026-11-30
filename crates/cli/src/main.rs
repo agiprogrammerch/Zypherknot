@@ -3,12 +3,12 @@
 //!
 //! Blocking std client on purpose: small, fast, no runtime (see client.rs).
 
-mod client;
 mod format;
 
 use std::process::ExitCode;
 
 use serde_json::{json, Value};
+use zk_core::client;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
