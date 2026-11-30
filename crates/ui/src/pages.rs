@@ -38,7 +38,7 @@ pub fn build_pages(shared: &std::rc::Rc<Shared>) -> Pages {
 
 /// Overview: host card + paired devices.
 fn overview_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let container = page_container("Devices");
+    let (page, container) = page_parts("Devices");
     shared.bind_page("overview", container.clone());
 
     let host_card = adw::PreferencesGroup::new();
@@ -60,12 +60,12 @@ fn overview_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     rows_devices.set_placeholder(Some(&gtk::Label::new(Some("No devices yet"))));
     devices_card.add(&rows_devices);
     container.append(&devices_card);
-    container
+    page
 }
 
 /// Clipboard: send entry + history.
 fn clipboard_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let container = page_container("Clipboard");
+    let (page, container) = page_parts("Clipboard");
     shared.bind_page("clipboard", container.clone());
 
     let send_card = adw::PreferencesGroup::new();
@@ -95,12 +95,12 @@ fn clipboard_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     rows.set_placeholder(Some(&gtk::Label::new(Some("Clipboard history is empty"))));
     history_card.add(&rows);
     container.append(&history_card);
-    container
+    page
 }
 
 /// Files: transfers + send-file button.
 fn files_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let container = page_container("Files");
+    let (page, container) = page_parts("Files");
     shared.bind_page("files", container.clone());
 
     let send_card = adw::PreferencesGroup::new();
@@ -112,18 +112,14 @@ fn files_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     pick.connect_clicked(move |_| {
         let dialog = gtk::FileDialog::new();
         let shared_file = shared_pick.clone();
-        let container_file = container_pick.clone();
         // The window is needed only for modality; a transient parent is fine.
         if let Some(root) = container_pick.root() {
             if let Some(window) = root.downcast_ref::<gtk::Window>() {
                 dialog.open(Some(window), gio::Cancellable::NONE, move |result| {
                     if let Ok(file) = result {
                         if let Some(path) = file.path() {
+                            // The Files page refreshes on the next poll tick.
                             shared_file.send_file(path);
-                            let _ = container_file.activate_action(
-                                "stack.push",
-                                Some(&"files".to_variant()),
-                            );
                         }
                     }
                 });
@@ -141,12 +137,12 @@ fn files_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     rows.set_placeholder(Some(&gtk::Label::new(Some("No transfers"))));
     transfers_card.add(&rows);
     container.append(&transfers_card);
-    container
+    page
 }
 
 /// Battery dashboard.
 fn battery_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let container = page_container("Battery");
+    let (page, container) = page_parts("Battery");
     shared.bind_page("battery", container.clone());
     let card = adw::PreferencesGroup::new();
     card.set_title("Battery levels");
@@ -156,12 +152,12 @@ fn battery_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     rows.set_placeholder(Some(&gtk::Label::new(Some("No battery information"))));
     card.add(&rows);
     container.append(&card);
-    container
+    page
 }
 
 /// Pairing: pending approvals + the pairing URI.
 fn pairing_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let container = page_container("Pairing");
+    let (page, container) = page_parts("Pairing");
     shared.bind_page("pairing", container.clone());
 
     let pending_card = adw::PreferencesGroup::new();
@@ -190,26 +186,38 @@ fn pairing_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
     shared.set_offer_row(uri_row.clone());
     offer_card.add(&uri_row);
     container.append(&offer_card);
-    container
+    page
 }
 
 /// A scrolled page container with a title.
-fn page_container(title: &str) -> gtk::Box {
-    let container = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    container.set_margin_top(12);
-    container.set_margin_bottom(24);
-    container.set_margin_start(12);
-    container.set_margin_end(12);
+/// Build a page: a fixed title plus a scrolling content area.
+///
+/// Returns `(page, content)`: pages append cards to `content` (which scrolls)
+/// and hand `page` back to the view stack.
+fn page_parts(title: &str) -> (gtk::Box, gtk::Box) {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.set_vexpand(true);
 
     let title_label = gtk::Label::new(Some(title));
     title_label.add_css_class("title-2");
     title_label.set_halign(gtk::Align::Start);
-    container.append(&title_label);
+    title_label.set_margin_start(12);
+    title_label.set_margin_end(12);
+    title_label.set_margin_top(12);
+    title_label.set_margin_bottom(6);
+    page.append(&title_label);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_bottom(24);
 
     let scroller = gtk::ScrolledWindow::new();
-    scroller.set_child(Some(&container));
-    let _ = scroller;
-    container
+    scroller.set_vexpand(true);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_child(Some(&content));
+    page.append(&scroller);
+    (page, content)
 }
 
 /// Compose an info line ("key — value") for a list box.
