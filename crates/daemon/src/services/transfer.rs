@@ -116,10 +116,9 @@ impl TransferService {
                 transfer::MAX_TRANSFER_BYTES
             ));
         }
-        // Hash while reading — no whole-file buffering.
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let digest = transfer::sha256_hex(&bytes);
-        drop(bytes);
+        // Stream-hash: a multi-gigabyte offer must not allocate the file
+        // (docs/MEMORY_BUDGET.md — the old code read it all into RAM).
+        let digest = hash_file(path)?;
         self.register(Transfer {
             id: new_transfer_id(),
             name: name.to_string(),
@@ -226,15 +225,35 @@ impl TransferService {
             .clone()
             .ok_or_else(|| "incoming transfer has no destination".to_string())?;
 
-        let bytes = std::fs::read(&transfer.path).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 != transfer.size {
+        // Stream the file once: size check + digest without buffering it.
+        let mut reader = std::io::BufReader::new(
+            std::fs::File::open(&transfer.path).map_err(|e| e.to_string())?,
+        );
+        let mut seen: u64 = 0;
+        let mut hasher = sha2::Sha256::new();
+        let mut buffer = vec![0u8; transfer::CHUNK_SIZE];
+        use std::io::Read as _;
+        use sha2::Digest as _;
+        loop {
+            let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            seen += read as u64;
+            hasher.update(&buffer[..read]);
+        }
+        if seen != transfer.size {
+            let _ = std::fs::remove_file(&transfer.path);
             return Err(format!(
-                "size mismatch: {} on disk, {} declared",
-                bytes.len(),
+                "size mismatch: {seen} on disk, {} declared",
                 transfer.size
             ));
         }
-        let digest = transfer::sha256_hex(&bytes);
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         if digest != transfer.digest {
             let _ = std::fs::remove_file(&transfer.path);
             return Err("digest mismatch; discarded partial file".into());
@@ -259,6 +278,29 @@ pub fn default_upload_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     home.join("Downloads").join("zypherknot")
+}
+
+/// SHA-256 of a file, streamed in 64 KiB chunks (never whole-file in RAM).
+pub fn hash_file(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    use sha2::Digest as _;
+    let mut reader = std::io::BufReader::new(
+        std::fs::File::open(path).map_err(|e| e.to_string())?,
+    );
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0u8; transfer::CHUNK_SIZE];
+    loop {
+        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Sidecar path for a partially received transfer (`name.ext.part`).
@@ -338,6 +380,23 @@ pub fn complete(digest: &str) -> Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_file_matches_one_shot_and_streams() {
+        use zk_core::transfer::sha256_hex;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.bin");
+        // 3.5 x CHUNK_SIZE so the loop must iterate multiple times.
+        let data: Vec<u8> = (0..(transfer::CHUNK_SIZE * 3 + 123)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &data).unwrap();
+        assert_eq!(hash_file(&file).unwrap(), sha256_hex(&data));
+    }
+
+    #[test]
+    fn hash_file_reports_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(hash_file(&dir.path().join("nope")).is_err());
+    }
 
     #[test]
     fn outgoing_offer_hashes_and_reserves() {
