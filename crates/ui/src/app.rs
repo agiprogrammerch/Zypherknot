@@ -39,6 +39,11 @@ impl Shared {
         }
     }
 
+    /// Accent label for status lines.
+    pub fn accent_label(&self) -> &'static str {
+        Box::leak(self.accent().into_boxed_str())
+    }
+
     /// Current theme choice ("auto", "light", "dark").
     fn theme_choice(&self) -> String {
         std::env::var("VISHWA_THEME").unwrap_or_else(|_| "auto".into())

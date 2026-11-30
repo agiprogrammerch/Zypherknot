@@ -157,7 +157,7 @@ fn battery_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
 
 /// Pairing: pending approvals + the pairing URI.
 fn pairing_page(shared: &std::rc::Rc<Shared>) -> gtk::Box {
-    let _theme = shared.theme_label();
+    let _theme = (shared.theme_label(), shared.accent_label());
     let (page, container) = page_parts("Pairing");
     shared.bind_page("pairing", container.clone());
 
