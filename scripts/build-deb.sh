@@ -38,11 +38,26 @@ fi
 export PROTOC
 
 # --- build (release profile: lto, strip, panic=abort) ------------------------
-say "building release binaries (protocol codegen via $PROTOC)"
-( cd "$ROOT" && cargo build --release --workspace )
+# The GNOME UI needs the GTK4 dev packages; the daemon and CLI do not. Build
+# what this machine can, and stage the UI only when it was actually built --
+# a missing dev package must never ship a stale binary.
+UI_AVAILABLE=0
+if pkg-config --exists gtk4 2>/dev/null && pkg-config --exists libadwaita-1 2>/dev/null; then
+    UI_AVAILABLE=1
+    say "building release binaries + GNOME UI (protocol codegen via $PROTOC)"
+    ( cd "$ROOT" && cargo build --release --workspace )
+    [ -x "$ROOT/target/release/zypherknot-ui" ] || die "UI expected after a successful build"
+else
+    say "GTK4 dev packages not found: building daemon + CLI only"
+    say "  (for the UI: sudo apt install libgtk-4-dev libadwaita-1-dev)"
+    ( cd "$ROOT" && cargo build --release -p zkd -p zypherknot )
+fi
 
 [ -x "$ROOT/target/release/zkd" ] || die "zkd binary missing after build"
 [ -x "$ROOT/target/release/zypherknot" ] || die "zypherknot binary missing after build"
+if [ "$UI_AVAILABLE" = "1" ]; then
+    [ -x "$ROOT/target/release/zypherknot-ui" ] || die "zypherknot-ui binary missing after build"
+fi
 
 # --- staging tree ------------------------------------------------------------
 say "staging package tree"
@@ -54,15 +69,29 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
 
 install -Dm755 "$ROOT/target/release/zkd"          "$STAGE/usr/bin/zkd"
 install -Dm755 "$ROOT/target/release/zypherknot"   "$STAGE/usr/bin/zypherknot"
-install -Dm755 "$ROOT/target/release/zypherknot-ui" "$STAGE/usr/bin/zypherknot-ui"
-install -Dm644 "$ROOT/packaging/desktop/zypherknot-ui.desktop" \
-                 "$STAGE/usr/share/applications/zypherknot-ui.desktop"
+if [ "$UI_AVAILABLE" = "1" ]; then
+    install -Dm755 "$ROOT/target/release/zypherknot-ui" "$STAGE/usr/bin/zypherknot-ui"
+    install -Dm644 "$ROOT/packaging/desktop/zypherknot-ui.desktop" \
+                     "$STAGE/usr/share/applications/zypherknot-ui.desktop"
+fi
 install -Dm644 "$ROOT/packaging/systemd/zypherknotd.service" \
                  "$STAGE/usr/lib/systemd/user/zypherknotd.service"
 install -Dm644 "$ROOT/packaging/polkit/org.freedesktop.login1.rules" \
                  "$STAGE/usr/share/polkit-1/rules.d/org.freedesktop.login1.rules"
 install -Dm644 "$ROOT/README.md"  "$STAGE/usr/share/doc/$PKG/README.md"
 install -Dm644 "$ROOT/LICENSE"    "$STAGE/usr/share/doc/$PKG/copyright"
+
+if [ "$UI_AVAILABLE" = "1" ]; then
+    DEPENDS_UI=", libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.6)"
+else
+    DEPENDS_UI=""
+fi
+
+if [ "$UI_AVAILABLE" = "1" ]; then
+    UI_DESC=", and the GNOME UI (GTK4 + libadwaita)"
+else
+    UI_DESC=""
+fi
 
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG
@@ -73,13 +102,12 @@ Homepage: https://github.com/zypherknot/zypherknot
 Section: net
 Priority: optional
 Installed-Size: 3072
-Depends: libc6 (>= 2.35), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.6)
+Depends: libc6 (>= 2.35)$DEPENDS_UI
 Description: Local-first cross-device ecosystem (Linux host daemon)
  Zypherknot connects Android devices to this machine over the local
  network: TLS 1.3 control plane, zero-cloud, zero-account pairing via
  QR + short authentication string. This package ships the host daemon
- (zkd, a systemd user service), the zypherknot CLI, and the GNOME UI
- (GTK4 + libadwaita).
+ (zkd, a systemd user service), the zypherknot CLI$UI_DESC
 EOF
 
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'
