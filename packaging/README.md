@@ -1,9 +1,9 @@
 Packaging notes.
 
-- **deb (built locally):** plain `dpkg-deb` pipeline, no debhelper runtime
-  dependencies. Build via `scripts/build-deb.sh` (landing with M6).
-  Ships: `zkd`, `zypherknot`, `zypherknot-ui`, systemd user unit,
-  polkit rules, `.desktop` entries, icons.
+- **deb (built locally):** `scripts/build-deb.sh` → `dist/zypherknot_<ver>_amd64.deb`
+  via plain `dpkg-deb` (no debhelper). Ships: `zkd`, `zypherknot` CLI,
+  systemd user unit (`zypherknotd.service`), polkit power rules, docs.
+  Verified locally: metadata, md5sums, postinst/prerm all check out.
 - `systemd/zypherknotd.service` — user unit (Type=simple, Restart=on-failure,
   OOMScoreAdjust, log rate limits).
 - `polkit/org.freedesktop.login1.rules` — power actions (F8) for local,

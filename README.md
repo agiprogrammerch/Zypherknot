@@ -36,7 +36,7 @@ docs/            blueprint, memory budget
 .github/         APK + release CI
 ```
 
-## Build & run (M0 skeleton)
+## Build & run
 
 Prerequisite for the Rust workspace: `protoc` (protobuf-compiler, used by
 `prost-build` to codegen `proto/control.proto`). On Debian/Ubuntu:
@@ -45,19 +45,46 @@ binary with `PROTOC=/path/to/bin/protoc cargo build`.
 
 ```sh
 cargo build                     # workspace: zk-core, zkd, zypherknot
-cargo test                      # unit tests (bounded types, cap bits)
-cargo run -p zkd                # banner for now; mDNS announce lands in M0.4
-cargo run -p zypherknot version
+cargo test                      # unit tests (bounded types, cap bits, daemon e2e)
+cargo run -p zkd                # host daemon: mDNS announce + TLS listener + pairing
+cargo run -p zypherknot version # CLI (talks to zkd over the local UDS)
+```
+
+Local `.deb` (packages `zkd` + `zypherknot` + systemd unit + polkit rules):
+
+```sh
+scripts/build-deb.sh            # -> dist/zypherknot_0.1.0_amd64.deb
+sudo dpkg -i dist/zypherknot_0.1.0_amd64.deb
+systemctl --user enable --now zypherknotd
+```
+
+Android APK — built by GitHub Actions (`.github/workflows/android.yml`);
+locally, with an Android SDK present:
+
+```sh
+cd android && ./gradlew assembleDebug test
 ```
 
 Release profile (used for packaging): `lto = true`, `codegen-units = 1`,
 `panic = "abort"`, `strip = true`.
 
+## Pairing (M0)
+
+```sh
+zkd &                                  # daemon announces via mDNS
+printf '{"cmd":"offer"}\n' | socat - UNIX-CONNECT:$XDG_STATE_HOME/zypherknot/zypherknot.sock
+# -> URI "zypherknot://pair?h=...&p=47891&fp=...&c=123456" (scan or paste in the app)
+```
+
+The QR code doubles as the out-of-band check: a client presenting the matching
+6-digit code pairs automatically; without it, the code + short authentication
+string must be confirmed from the CLI (`{"cmd":"approve","fp":"..."}`).
+
 ## Roadmap (milestones from the blueprint)
 
 | Phase | Focus | Status |
 |---|---|---|
-| M0 | Skeleton: repo, proto schema, identity, mDNS discovery, TLS control plane, QR pairing + SAS confirm | **in progress** |
+| M0 | Skeleton: repo, proto schema, identity, mDNS discovery, TLS control plane, QR pairing + SAS confirm | **done** |
 | M1 | Core sync: clipboard, notification mirroring, find-device, battery | planned |
 | M2 | Files + browser handoff + quick actions | planned |
 | M3 | Control: touchpad/keyboard, presentation, smart buttons, power, tasks, calls | planned |

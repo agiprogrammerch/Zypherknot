@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Build the local .deb package (plain dpkg-deb - no debhelper dependencies).
+#
+# Usage:  scripts/build-deb.sh
+# Output: dist/zypherknot_<version>_amd64.deb
+#
+# Environment overrides:
+#   PROTOC            path to protoc (prost codegen; apt: protobuf-compiler)
+#   ZKD_DEB_VERSION   package version (default: 0.1.0)
+#   ZKD_DEB_EMAIL     maintainer email (default: git config user.email)
+#
+# Signing keys never enter this script or the repo (see packaging/README.md).
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PKG="zypherknot"
+VERSION="${ZKD_DEB_VERSION:-0.1.0}"
+ARCH="amd64"
+EMAIL="${ZKD_DEB_EMAIL:-$(git -C "$ROOT" config user.email 2>/dev/null || echo "maintainer@zypherknot.local")}"
+DIST="$ROOT/dist"
+STAGE="$DIST/stage"
+DEB="$DIST/${PKG}_${VERSION}_${ARCH}.deb"
+
+say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# --- toolchain ---------------------------------------------------------------
+command -v cargo >/dev/null || die "cargo not found (install the Rust toolchain)"
+command -v dpkg-deb >/dev/null || die "dpkg-deb not found (Debian/Ubuntu host required)"
+if [ -n "${PROTOC:-}" ]; then
+  [ -x "$PROTOC" ] || die "PROTOC=$PROTOC is not executable"
+elif command -v protoc >/dev/null; then
+  PROTOC="$(command -v protoc)"
+else
+  die "protoc is required for proto codegen: 'sudo apt install protobuf-compiler' or set PROTOC=/path/to/protoc"
+fi
+export PROTOC
+
+# --- build (release profile: lto, strip, panic=abort) ------------------------
+say "building release binaries (protocol codegen via $PROTOC)"
+( cd "$ROOT" && cargo build --release --workspace )
+
+[ -x "$ROOT/target/release/zkd" ] || die "zkd binary missing after build"
+[ -x "$ROOT/target/release/zypherknot" ] || die "zypherknot binary missing after build"
+
+# --- staging tree ------------------------------------------------------------
+say "staging package tree"
+rm -rf "$STAGE" "$DEB"
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
+         "$STAGE/usr/lib/systemd/user" \
+         "$STAGE/usr/share/polkit-1/rules.d" \
+         "$STAGE/usr/share/doc/$PKG"
+
+install -Dm755 "$ROOT/target/release/zkd"          "$STAGE/usr/bin/zkd"
+install -Dm755 "$ROOT/target/release/zypherknot"   "$STAGE/usr/bin/zypherknot"
+install -Dm644 "$ROOT/packaging/systemd/zypherknotd.service" \
+                 "$STAGE/usr/lib/systemd/user/zypherknotd.service"
+install -Dm644 "$ROOT/packaging/polkit/org.freedesktop.login1.rules" \
+                 "$STAGE/usr/share/polkit-1/rules.d/org.freedesktop.login1.rules"
+install -Dm644 "$ROOT/README.md"  "$STAGE/usr/share/doc/$PKG/README.md"
+install -Dm644 "$ROOT/LICENSE"    "$STAGE/usr/share/doc/$PKG/copyright"
+
+cat > "$STAGE/DEBIAN/control" <<EOF
+Package: $PKG
+Version: $VERSION
+Architecture: $ARCH
+Maintainer: Arush Shakya <$EMAIL>
+Homepage: https://github.com/zypherknot/zypherknot
+Section: net
+Priority: optional
+Installed-Size: 3072
+Depends: libc6 (>= 2.35)
+Description: Local-first cross-device ecosystem (Linux host daemon)
+ Zypherknot connects Android devices to this machine over the local
+ network: TLS 1.3 control plane, zero-cloud, zero-account pairing via
+ QR + short authentication string. This package ships the host daemon
+ (zkd, a systemd user service) and the zypherknot CLI.
+EOF
+
+cat > "$STAGE/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ -n "${SUDO_UID:-}" ]; then RUID="$SUDO_UID"; else RUID="$(id -u)"; fi
+  if [ -d "/run/user/$RUID" ]; then
+    XDG_RUNTIME_DIR="/run/user/$RUID" systemctl --user daemon-reload >/dev/null 2>&1 || true
+    XDG_RUNTIME_DIR="/run/user/$RUID" systemctl --user enable zypherknotd.service >/dev/null 2>&1 || true
+    echo "zypherknot installed; zypherknotd user service enabled."
+  else
+    echo "zypherknot installed. Enable the daemon with: systemctl --user enable --now zypherknotd"
+  fi
+fi
+EOF
+
+cat > "$STAGE/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ]; then
+  if [ -n "${SUDO_UID:-}" ]; then RUID="$SUDO_UID"; else RUID="$(id -u)"; fi
+  if [ -d "/run/user/$RUID" ]; then
+    XDG_RUNTIME_DIR="/run/user/$RUID" systemctl --user stop zypherknotd.service >/dev/null 2>&1 || true
+    XDG_RUNTIME_DIR="/run/user/$RUID" systemctl --user disable zypherknotd.service >/dev/null 2>&1 || true
+  fi
+fi
+EOF
+
+chmod 755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm"
+
+# --- checksums (dpkg-compliant: './'-prefix stripped) ------------------------
+( cd "$STAGE" && find . -type f ! -path "./DEBIAN/*" -exec md5sum {} + ) \
+  | sed 's| \./| |' > "$STAGE/DEBIAN/md5sums"
+
+# --- build + verify ----------------------------------------------------------
+say "building $DEB"
+dpkg-deb --build --root-owner-group "$STAGE" "$DEB" >/dev/null
+
+say "package metadata"
+dpkg-deb --info "$DEB" | sed -n '1,12p'
+say "package contents"
+dpkg-deb --contents "$DEB"
+
+say "done: $DEB"
