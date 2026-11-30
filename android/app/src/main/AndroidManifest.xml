@@ -24,6 +24,8 @@
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Zypherknot"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="false"
         tools:targetApi="31">
 
         <activity
