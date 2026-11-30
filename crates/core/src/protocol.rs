@@ -31,7 +31,8 @@ pub mod zypherknot {
 
 pub use zypherknot::control::v1::*;
 
-use zypherknot::control::v1::envelope::Payload;
+/// Oneof payload of the envelope (prost puts oneofs in a nested module).
+pub use zypherknot::control::v1::envelope::Payload;
 
 /// Hard ceiling on a single control frame (length prefix + payload).
 ///

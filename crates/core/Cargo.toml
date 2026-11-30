@@ -13,9 +13,21 @@ prost = "0.13"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 sha2 = "0.10"
 rustls-pemfile = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", default-features = false, features = [
+    "rt",
+    "net",
+    "macros",
+    "sync",
+    "time",
+    "io-util",
+] }
 
 [dev-dependencies]
 tempfile = "3"
+# Only tests perform real handshakes today; `zkd` will promote this to a
+# runtime dependency when its accept loop lands (M0.7).
+tokio-rustls = "0.26"
 
 [build-dependencies]
 prost-build = "0.13"
