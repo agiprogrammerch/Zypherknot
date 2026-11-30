@@ -125,7 +125,7 @@ impl Portal {
     pub fn destination(&self, raw_name: &str) -> Result<std::path::PathBuf, String> {
         use zk_core::transfer::{safe_filename, unique_path};
         let name = safe_filename(raw_name);
-        if name.is_empty() {
+        if raw_name.trim().is_empty() {
             return Err("empty file name".into());
         }
         std::fs::create_dir_all(&self.upload_dir).map_err(|e| e.to_string())?;

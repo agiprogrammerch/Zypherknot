@@ -309,6 +309,7 @@ fn trigger_matches(when: &Trigger, event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const RULES: &str = r#"[
       {"id":"r1","name":"Clip on connect","enabled":true,
