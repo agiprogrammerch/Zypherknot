@@ -30,6 +30,11 @@ tokio-rustls = "0.26"
 socket2 = { version = "0.5", features = ["all"] }
 # X11 clipboard (M1.1): XFIXES watch + selection ownership.
 x11-dl = "2.21"
+# D-Bus (M1.3): notification mirroring to the desktop session.
+zbus = { version = "4", default-features = false, features = ["tokio"] }
+
+# MessageStream polling for D-Bus signal subscriptions (M1.3).
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"

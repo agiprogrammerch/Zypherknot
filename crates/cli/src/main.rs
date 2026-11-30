@@ -45,6 +45,27 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", format::acknowledged(&response));
             Ok(())
         }
+        "notify" => {
+            // zypherknot notify <title> <body...> — posts to the desktop.
+            let rest: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                return Err("notify needs a title: zypherknot notify <title> [body...]".into());
+            }
+            let title = rest[0].clone();
+            let body = rest[1..].join(" ");
+            let response = client::call(&json!({"cmd": "notify", "title": title, "body": body}))
+                .map_err(|e| e.to_string())?;
+            match response["notification_id"].as_u64() {
+                Some(id) => println!("posted (desktop id {id})"),
+                None => println!("not posted: {}", response["error"].as_str().unwrap_or("?")),
+            }
+            Ok(())
+        }
         "clip" => clip_command(args),
         "battery" => {
             let response =
@@ -224,6 +245,7 @@ COMMANDS:
     revoke <fingerprint>   Revoke a paired device (durable)
     clip                   Host clipboard: `clip send <text>` / `clip history`
     battery                Battery dashboard (host + connected devices)
+    notify                 Post a desktop notification: `notify <title> [body]`
     version                Print version and protocol info
     help                   Show this message
 

@@ -7,3 +7,4 @@ pub mod clipboard;
 pub mod finddevice;
 pub mod listen;
 pub mod localapi;
+pub mod notifications;

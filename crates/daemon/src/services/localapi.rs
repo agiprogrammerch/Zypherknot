@@ -192,6 +192,21 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": e.to_string()}),
             }
         }
+        "notify" => {
+            // F2 test path: post a desktop notification directly.
+            let title = request.get("title").and_then(Value::as_str).unwrap_or("Zypherknot");
+            let body = request.get("body").and_then(Value::as_str).unwrap_or("");
+            let notification = crate::services::notifications::DesktopNotification {
+                summary: title.to_string(),
+                body: body.to_string(),
+                actions: Vec::new(),
+            };
+            match crate::services::notifications::post_to_desktop(&notification).await {
+                Ok(Some(id)) => json!({"ok": true, "notification_id": id}),
+                Ok(None) => json!({"ok": false, "error": "no desktop notification service"}),
+                Err(reason) => json!({"ok": false, "error": reason}),
+            }
+        }
         "clip" => {
             // Device-side clipboard directions from the CLI:
             //   {"cmd":"clip","action":"set","text":"..."}  -> set host clipboard

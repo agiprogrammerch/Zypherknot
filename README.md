@@ -96,12 +96,17 @@ ownership so ordinary apps can read them (`ZKD_CLIP_TRACE=1` traces the
 handshake). Wayland sessions without XWayland report `unavailable` honestly
 rather than pretending (wlroots data-control lands later).
 
+M1 completes the core-sync set: notification mirroring posts device
+notifications to the desktop (with reply actions wired back), battery is a
+live dashboard (host `/sys` + device reports), and find-my-device beeps the
+host on request.
+
 ## Roadmap (milestones from the blueprint)
 
 | Phase | Focus | Status |
 |---|---|---|
 | M0 | Skeleton: repo, proto schema, identity, mDNS discovery, TLS control plane, QR pairing + SAS confirm | **done** |
-| M1 | Core sync: clipboard **(F1 done)**, notification mirroring (F2), find-device (F19), battery (F20) | **in progress** |
+| M1 | Core sync: clipboard **(F1)**, notifications **(F2)**, find-device **(F19)**, battery **(F20)** | **done** |
 | M2 | Files + browser handoff + quick actions | planned |
 | M3 | Control: touchpad/keyboard, presentation, smart buttons, power, tasks, calls | planned |
 | M4 | Media: webcam, virtual mic, wireless speaker, screen mirroring | planned |

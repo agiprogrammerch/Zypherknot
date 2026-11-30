@@ -139,6 +139,30 @@ async fn handle_peer(
                 let history = state.clipboard.history_wire(pull.max_items.max(0) as usize);
                 send(&out_tx, env.msg_id, Payload::ClipHistory(history)).await?;
             }
+            Payload::NotifPush(push) => {
+                // F2: mirror the device notification to the desktop.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let notification = crate::services::notifications::DesktopNotification::from_push(&push);
+                match crate::services::notifications::post_to_desktop(&notification).await {
+                    Ok(Some(id)) => {
+                        send(
+                            &out_tx,
+                            env.msg_id,
+                            Payload::NotifEvent(zk_core::protocol::NotifEvent { id: id as u64 }),
+                        )
+                        .await?;
+                    }
+                    Ok(None) => {
+                        reply_error(&out_tx, env.msg_id, 7, "no desktop notification service").await?;
+                    }
+                    Err(reason) => {
+                        reply_error(&out_tx, env.msg_id, 8, &reason).await?;
+                    }
+                }
+            }
             Payload::Battery(battery) => {
                 // F20: remember the device's latest report for the dashboard.
                 let fp = session_fingerprint(&session);
