@@ -305,6 +305,24 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(e) => json!({"ok": false, "error": format!("input task failed: {e}")}),
             }
         }
+        "calls" => {
+            // F10: active calls across connected devices.
+            let items: Vec<Value> = state
+                .connections
+                .snapshot()
+                .into_iter()
+                .filter_map(|(fp, name, _battery, call)| {
+                    call.map(|state| {
+                        json!({
+                            "device": name,
+                            "fingerprint": fp,
+                            "state": state.label(),
+                        })
+                    })
+                })
+                .collect();
+            json!({"ok": true, "calls": items})
+        }
         "foreground" => {
             // F7: what the smart-context-buttons system currently sees.
             let detected = tokio::task::spawn_blocking(crate::services::foreground::detect)

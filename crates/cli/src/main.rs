@@ -229,6 +229,22 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "calls" => {
+            let response = client::call(&json!({"cmd": "calls"})).map_err(|e| e.to_string())?;
+            match response["calls"].as_array() {
+                Some(list) if !list.is_empty() => {
+                    for c in list {
+                        out(format!(
+                            "  {} — {}",
+                            c["device"].as_str().unwrap_or("?"),
+                            c["state"].as_str().unwrap_or("?")
+                        ));
+                    }
+                }
+                _ => out("no active calls"),
+            }
+            Ok(())
+        }
         "foreground" => {
             let response = client::call(&json!({"cmd": "foreground"})).map_err(|e| e.to_string())?;
             match response["ok"].as_bool() {
@@ -505,6 +521,7 @@ COMMANDS:
     scroll <steps>         Scroll (negative = up)
     move <x> <y>           Move the pointer (--relative for a trackpad)
     power <action>         Host power: off|reboot|sleep|hibernate|lock [--now]
+    calls                  Active calls across devices (F10)
     foreground             Foreground app + context buttons (F7)
     procs                  List host processes (F9)
     kill --pid <n>         Terminate a host process [--force]

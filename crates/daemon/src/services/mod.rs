@@ -4,6 +4,7 @@
 pub mod announce;
 pub mod battery;
 pub mod browser;
+pub mod calls;
 pub mod clipboard;
 pub mod finddevice;
 pub mod foreground;

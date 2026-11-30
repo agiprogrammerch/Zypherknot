@@ -38,12 +38,28 @@ pub struct Connection {
     pub tx: UnboundedSender<Envelope>,
     /// Last battery report from this device (F20 dashboard).
     pub battery: Mutex<Option<zk_core::protocol::Battery>>,
+    pub call: Mutex<Option<crate::services::calls::CallState>>,
 }
 
 impl Connection {
+    /// Record the device's latest call state.
+    pub fn set_call(&self, call: crate::services::calls::CallState) {
+        *self.call.lock().expect("call mutex") = Some(call);
+    }
+
+    /// Clear the device's call state.
+    pub fn clear_call(&self) {
+        *self.call.lock().expect("call mutex") = None;
+    }
+
     /// Record the device's latest battery report.
     pub fn set_battery(&self, battery: zk_core::protocol::Battery) {
         *self.battery.lock().expect("battery mutex") = Some(battery);
+    }
+
+    /// Snapshot of the device's latest call state.
+    pub fn call_state(&self) -> Option<crate::services::calls::CallState> {
+        *self.call.lock().expect("call mutex")
     }
 
     /// Snapshot of the device's latest battery report.
@@ -57,7 +73,7 @@ pub fn battery_rows(registry: &Connections) -> Vec<(String, String, Option<zk_co
     registry
         .snapshot()
         .into_iter()
-        .map(|(fingerprint, name, battery)| (fingerprint, name, battery))
+        .map(|(fingerprint, name, battery, _call)| (fingerprint, name, battery))
         .collect()
 }
 /// Registry of live connections.
@@ -88,6 +104,22 @@ impl Connections {
         }
         live.insert(connection.fingerprint.clone(), connection);
         true
+    }
+
+    /// Record a device call state on a live connection.
+    pub fn set_call(&self, fingerprint: &str, call: crate::services::calls::CallState) {
+        let live = self.live.lock().expect("connections mutex");
+        if let Some(connection) = live.get(fingerprint) {
+            connection.set_call(call);
+        }
+    }
+
+    /// Clear a device's call state.
+    pub fn clear_call(&self, fingerprint: &str) {
+        let live = self.live.lock().expect("connections mutex");
+        if let Some(connection) = live.get(fingerprint) {
+            connection.clear_call();
+        }
     }
 
     /// Record a device battery report on a live connection.
@@ -132,13 +164,20 @@ impl Connections {
         self.live.lock().expect("connections mutex").len()
     }
 
-    /// Snapshot of (fingerprint, name, battery) for the dashboard.
-    pub fn snapshot(&self) -> Vec<(String, String, Option<zk_core::protocol::Battery>)> {
+    /// Snapshot of (fingerprint, name, battery, call) for the dashboards.
+    pub fn snapshot(&self) -> Vec<(String, String, Option<zk_core::protocol::Battery>, Option<crate::services::calls::CallState>)> {
         self.live
             .lock()
             .expect("connections mutex")
             .values()
-            .map(|c| (c.fingerprint.clone(), c.name.clone(), c.battery()))
+            .map(|c| {
+                (
+                    c.fingerprint.clone(),
+                    c.name.clone(),
+                    c.battery(),
+                    c.call_state(),
+                )
+            })
             .collect()
     }
 
@@ -189,6 +228,7 @@ mod tests {
                 name: name.to_string(),
                 tx,
                 battery: Mutex::new(None),
+                call: Mutex::new(None),
             },
             rx,
         )

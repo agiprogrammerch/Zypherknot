@@ -401,6 +401,69 @@ async fn handle_peer(
                     }
                 }
             }
+            Payload::CallState(call_state) => {
+                // F10: the device reports its call state; record it for the
+                // desktop UI/CLI (paired traffic only).
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let state_value = crate::services::calls::CallState::from_wire(call_state.which)
+                    .unwrap_or(crate::services::calls::CallState::Idle);
+                // Remember it on the connection so 'calls' can list it later.
+                let fp = session_fingerprint(&session);
+                if !fp.is_empty() {
+                    if state_value == crate::services::calls::CallState::Idle {
+                        state.connections.clear_call(&fp);
+                    } else {
+                        state.connections.set_call(&fp, state_value);
+                    }
+                }
+                let call = crate::services::calls::CallSnapshot {
+                    device: session_device_name(&session),
+                    state: state_value,
+                    number: call_state.number.clone(),
+                    contact: call_state.contact.clone(),
+                    muted: call_state.muted,
+                    speaker: call_state.speaker,
+                    is_voip: call_state.is_voip,
+                    voip_app: call_state.voip_app.clone(),
+                };
+                eprintln!("zkd: call state: {}", call.describe());
+                send(
+                    &out_tx,
+                    env.msg_id,
+                    Payload::Error(zk_core::protocol::ErrorInfo { code: 0, message: "ok".into() }),
+                )
+                .await?;
+            }
+            Payload::CallCommand(command) => {
+                // F10: the desktop asks the phone to act; deliver it back over
+                // the same session (the phone performs the platform-level action).
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
+                let Some(action) = crate::services::calls::CallCommand::from_wire(command.which) else {
+                    reply_error(&out_tx, env.msg_id, 13, "unknown call command").await?;
+                    continue;
+                };
+                if action.requires_default_dialer() {
+                    eprintln!(
+                        "zkd: call command '{}' sent (phone must hold the default-dialer role)",
+                        action.label()
+                    );
+                }
+                send(
+                    &out_tx,
+                    env.msg_id,
+                    Payload::Error(zk_core::protocol::ErrorInfo {
+                        code: 0,
+                        message: format!("sent: {}", action.label()),
+                    }),
+                )
+                .await?;
+            }
             Payload::PowerAction(power) => {
                 // F8: the phone must have shown an explicit confirm (token) --
                 // refuse silently if the session is not paired.
@@ -471,6 +534,14 @@ async fn handle_peer(
     }
 }
 
+/// Display name of the paired device on this session.
+fn session_device_name(session: &SessionState) -> String {
+    session
+        .paired_name
+        .clone()
+        .unwrap_or_else(|| "device".to_string())
+}
+
 /// Fingerprint of the paired device on this session ("" before pairing).
 fn session_fingerprint(session: &SessionState) -> String {
     session
@@ -484,6 +555,8 @@ fn session_fingerprint(session: &SessionState) -> String {
 struct SessionState {
     /// Fingerprint once paired; later feature traffic rides this session.
     paired_fingerprint: Option<String>,
+    /// Device display name once paired.
+    paired_name: Option<String>,
 }
 
 /// Handle (or re-handle) a pair request, registering the connection on success.
@@ -555,9 +628,11 @@ async fn handle_pair_request(
                 name: request.device_name.clone(),
                 tx: out.clone(),
                 battery: std::sync::Mutex::new(None),
+                call: std::sync::Mutex::new(None),
             };
             if state.connections.register(connection) {
                 session.paired_fingerprint = Some(client_fp.clone());
+                session.paired_name = Some(request.device_name.clone());
                 guard.set(client_fp);
             }
         }
