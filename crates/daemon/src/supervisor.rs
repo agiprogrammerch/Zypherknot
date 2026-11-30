@@ -197,6 +197,18 @@ impl Supervisor {
             }
         });
 
+        // F21: automations engine with default rules.
+        let automations = Arc::new(std::sync::Mutex::new(
+            crate::services::automations::Engine::new(),
+        ));
+        {
+            let loaded = automations
+                .lock()
+                .expect("automations mutex")
+                .load_json(crate::services::automations::DEFAULT_RULES);
+            eprintln!("zkd: automations loaded ({loaded} rules)");
+        }
+
         // --- services -------------------------------------------------------
         let announce_packet = announce::announce_packet(
             &self.config.device_name,
@@ -296,11 +308,34 @@ impl Supervisor {
             let pairing = pairing.clone();
             let transfers = transfers.clone();
             async move {
+                let mut last_connected = connections.len();
                 loop {
                     tokio::time::sleep(TICK).await;
                     let expired = pairing.lock().await.expire_stale();
                     if expired > 0 {
                         eprintln!("zkd: expired {expired} stale pairing(s)");
+                    }
+                    // F21: connection-change events drive the engine.
+                    let connected = connections.len();
+                    if connected != last_connected {
+                        let trigger = if connected > last_connected {
+                            crate::services::automations::Trigger::PeerOnline { peer: "*".into() }
+                        } else {
+                            crate::services::automations::Trigger::PeerOffline { peer: "*".into() }
+                        };
+                        let event = crate::services::automations::Event {
+                            trigger,
+                            peer: "*".into(),
+                            text: String::new(),
+                        };
+                        let actions = automations
+                            .lock()
+                            .expect("automations mutex")
+                            .match_event(&event, crate::services::automations::COOLDOWN);
+                        for action in actions {
+                            eprintln!("zkd: automation fired: {action:?}");
+                        }
+                        last_connected = connected;
                     }
                     let stale = transfers.expire_stale();
                     if stale > 0 {

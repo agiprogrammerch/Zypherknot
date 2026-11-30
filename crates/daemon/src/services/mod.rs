@@ -2,6 +2,7 @@
 //! clipboard bridge (M1.1), host battery + find-device (M1.2).
 
 pub mod announce;
+pub mod automations;
 pub mod battery;
 pub mod browser;
 pub mod calls;
