@@ -11,7 +11,6 @@ checked against.
 |---|---|---|
 | `zkd` daemon | idle, one paired device | **≤ 12 MB** |
 | `zkd` daemon | F11 1080p60 mirror + F15 audio, hw encode/decode | **≤ 60 MB** |
-| `zk-cli` (`/usr/bin/zypherknot`) | any invocation | **≤ 5 MB** |
 | Android app | all services bound, idle | **≤ 90 MB** |
 | Android app | F11 mirroring 1080p active | **≤ 180 MB** |
 | Web portal | serving one drop | **≤ 25 MB** |

@@ -444,7 +444,7 @@ Runtime-request grid per feature; missing permission surfaces an inline "grant" 
 
 ### 12.2 Linux
 
-- **deb** for Debian/Ubuntu (dpkg-deb in CI): ships `zypherknotd`, `zypherknot-ui`, `zypherknot-cli` (`/usr/bin/zypherknot`), systemd user unit, polkit rules, `.desktop` entries, hicolor icons, and the v4l2loopback setup wizard hook.
+- **deb** for Debian/Ubuntu (dpkg-deb in CI): ships `zypherknotd`, `zypherknot-ui`, systemd user unit, polkit rules, `.desktop` entries, hicolor icons, and the v4l2loopback setup wizard hook.
 - **Flatpak** for distro-agnostic installs: runtime `org.freedesktop.Platform` 24.08 / `org.kde.Platform/Qt` base; portals are Flatpak-native (ScreenCast/RemoteDesktop come free inside the sandbox); pipewire + libei exposed via `--socket=wayland --socket=fallback-x11 --device=dri --filesystem=xdg-run/pipewire-0`.
 - **Not shipped:** AppImage (portal + v4l2loopback interaction is messier outside a package manager), Snap (confinement friction).
 - CI: `cargo build --release` + `cargo test`, DebCheck (`lintian`) for deb, `flatpak-builder --run` smoke tests on Fedora + Ubuntu runners.

@@ -50,7 +50,7 @@ if pkg-config --exists gtk4 2>/dev/null && pkg-config --exists libadwaita-1 2>/d
 else
     say "GTK4 dev packages not found: building daemon + CLI only"
     say "  (for the UI: sudo apt install libgtk-4-dev libadwaita-1-dev)"
-    ( cd "$ROOT" && cargo build --release -p zkd -p zypherknot )
+    ( cd "$ROOT" && cargo build --release -p zkd )
 fi
 
 [ -x "$ROOT/target/release/zkd" ] || die "zkd binary missing after build"
@@ -69,7 +69,6 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
          "$STAGE/etc/xdg/autostart"
 
 install -Dm755 "$ROOT/target/release/zkd"          "$STAGE/usr/bin/zkd"
-install -Dm755 "$ROOT/target/release/zypherknot"   "$STAGE/usr/bin/zypherknot"
 if [ "$UI_AVAILABLE" = "1" ]; then
     install -Dm755 "$ROOT/target/release/zypherknot-ui" "$STAGE/usr/bin/zypherknot-ui"
     install -Dm644 "$ROOT/packaging/desktop/zypherknot-ui.desktop" \
@@ -112,7 +111,7 @@ Description: Local-first cross-device ecosystem (Linux host daemon)
  Zypherknot connects Android devices to this machine over the local
  network: TLS 1.3 control plane, zero-cloud, zero-account pairing via
  QR + short authentication string. This package ships the host daemon
- (zkd, a systemd user service), the zypherknot CLI$UI_DESC
+ (zkd, a systemd user service)$UI_DESC
 EOF
 
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'

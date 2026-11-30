@@ -27,7 +27,7 @@ for the MIT license, crate metadata, and every future package manifest (deb
 ```
 crates/core/     zk-core  — protocol, identity, discovery, transport primitives
 crates/daemon/   zkd      — Linux host daemon (systemd --user unit)
-crates/cli/      zypherknot — CLI (/usr/bin/zypherknot)
+crates/cli/      (removed — the GNOME UI is the only desktop interface)
 android/         Kotlin app (gradle) — APKs built via GitHub Actions
 proto/           control-plane protobuf schema (codegen, no hand-rolled frames)
 packaging/       local .deb build (debhelper-free, plain dpkg-deb)
@@ -58,7 +58,8 @@ sudo dpkg -i dist/zypherknot_0.1.0_amd64.deb
 systemctl --user enable --now zypherknotd
 ```
 
-Linux UI — GNOME client (GTK4 + libadwaita, Rust):
+Linux UI — the GNOME client (GTK4 + libadwaita, Rust) is the only desktop
+interface; all commands are reachable from it:
 
 ```sh
 cargo run -p zypherknot-ui      # talks to zkd over the local Unix socket
@@ -90,11 +91,6 @@ zypherknot pending                     # pairings awaiting your approval
 zypherknot approve <fingerprint>       # approve after comparing code + authenticator
 zypherknot devices                     # list paired devices
 zypherknot revoke <fingerprint>        # durable revocation
-    zypherknot clip send <text>            # set the host clipboard (+ push to devices)
-    zypherknot clip history                # recent clipboard entries
-    zypherknot send <path>             # offer a file to a paired device (F3)
-    zypherknot transfers               # live file transfers
-    zypherknot url <link>              # hand a web page to paired devices (F4)
 ```
 
 The QR code doubles as the out-of-band check: a client presenting the matching

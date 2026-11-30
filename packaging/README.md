@@ -1,7 +1,7 @@
 Packaging notes.
 
 - **deb (built locally):** `scripts/build-deb.sh` → `dist/zypherknot_<ver>_amd64.deb`
-  via plain `dpkg-deb` (no debhelper). Ships: `zkd`, `zypherknot` CLI,
+  via plain `dpkg-deb` (no debhelper). Ships: `zkd`,
   systemd user unit (`zypherknotd.service`), polkit power rules, docs.
   Verified locally: metadata, md5sums, postinst/prerm all check out.
 - `systemd/zypherknotd.service` — user unit (Type=simple, Restart=on-failure,
