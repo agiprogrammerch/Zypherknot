@@ -5,19 +5,6 @@
 
 use serde_json::Value;
 
-/// One row in a "key → value" info card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InfoRow {
-    /// Card the row belongs to.
-    pub group: &'static str,
-    /// Key label.
-    pub key: String,
-    /// Formatted value.
-    pub value: String,
-    /// Long values (URIs) are selectable/ellipsized.
-    pub wide: bool,
-}
-
 /// A paired-device row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
@@ -122,62 +109,6 @@ pub fn relative_age(timestamp_ms: u64, now_ms: u64) -> String {
         3600..=86399 => format!("{}h ago", seconds / 3600),
         _ => format!("{}d ago", seconds / 86400),
     }
-}
-
-/// Info rows from a `status` response.
-pub fn status_rows(status: &Value, now_ms: u64) -> Vec<InfoRow> {
-    let mut rows = Vec::new();
-    rows.push(InfoRow {
-        group: "host",
-        key: "Session".into(),
-        value: status["session"].as_str().unwrap_or("?").to_string(),
-        wide: false,
-    });
-    rows.push(InfoRow {
-        group: "host",
-        key: "Port".into(),
-        value: status["listen_port"].as_u64().unwrap_or(0).to_string(),
-        wide: false,
-    });
-    let fingerprint = status["fingerprint"].as_str().unwrap_or("");
-    rows.push(InfoRow {
-        group: "host",
-        key: "Fingerprint".into(),
-        value: if fingerprint.is_empty() {
-            "(unknown)".into()
-        } else {
-            short_fingerprint(fingerprint)
-        },
-        wide: true,
-    });
-
-    // Paired devices.
-    let connected: Vec<String> = status["connected_devices"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    if let Some(devices) = status["paired_devices"].as_array() {
-        for device in devices {
-            let fingerprint = device["fingerprint"].as_str().unwrap_or("").to_string();
-            let seen = relative_age(
-                device["last_seen_ms"].as_u64().unwrap_or(0),
-                now_ms,
-            );
-            rows.push(InfoRow {
-                group: "devices",
-                key: device["name"].as_str().unwrap_or("?").to_string(),
-                value: if device["revoked"].as_bool().unwrap_or(false) {
-                    format!("revoked · seen {seen}")
-                } else if connected.contains(&fingerprint) {
-                    format!("connected · seen {seen}")
-                } else {
-                    format!("paired · seen {seen}")
-                },
-                wide: false,
-            });
-        }
-    }
-    rows
 }
 
 /// Device rows from a `status` response (status carries names + fingerprints).
@@ -327,21 +258,6 @@ mod tests {
         assert_eq!(relative_age(now - 7_200_000, now), "2h ago");
         assert_eq!(relative_age(now - 200_000_000, now), "2d ago");
         assert_eq!(relative_age(0, now), "unknown");
-    }
-
-    #[test]
-    fn status_rows_cover_host_and_devices() {
-        let status = json!({
-            "session": "wayland",
-            "listen_port": 47891,
-            "fingerprint": "0123456789abcdef".repeat(4),
-            "connected_devices": [],
-            "paired_devices": [{"name": "Pixel", "revoked": false, "last_seen_ms": 0}],
-        });
-        let rows = status_rows(&status, 1_700_000_000_000);
-        assert!(rows.iter().any(|r| r.key == "Session" && r.value == "wayland"));
-        assert!(rows.iter().any(|r| r.key == "Pixel" && r.value.contains("unknown")));
-        assert_eq!(rows.iter().filter(|r| r.group == "devices").count(), 1);
     }
 
     #[test]

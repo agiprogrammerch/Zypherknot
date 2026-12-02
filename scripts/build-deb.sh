@@ -54,7 +54,8 @@ else
 fi
 
 [ -x "$ROOT/target/release/zkd" ] || die "zkd binary missing after build"
-[ -x "$ROOT/target/release/zypherknot" ] || die "zypherknot binary missing after build"
+# The CLI crate is gone (the GNOME UI is the only desktop interface); a
+# stale zypherknot binary from an older tree must never satisfy a check.
 if [ "$UI_AVAILABLE" = "1" ]; then
     [ -x "$ROOT/target/release/zypherknot-ui" ] || die "zypherknot-ui binary missing after build"
 fi

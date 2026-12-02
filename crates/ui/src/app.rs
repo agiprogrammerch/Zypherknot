@@ -1,140 +1,219 @@
 //! Application shell: the `Shared` model the pages talk to, and the daemon
 //! bridge (background socket calls so the UI never blocks).
+//!
+//! Every UI action is exactly one daemon call followed by a refresh; the pages
+//! themselves hold no state. That keeps the memory flat (docs/MEMORY_BUDGET.md):
+//! one process, one 2-second poll, no per-action threads of its own.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use gio::prelude::FileExt;
+use libadwaita as adw;
 use serde_json::{json, Value};
+
+use crate::pages::Page;
 use zk_core::client;
 
-use gtk::prelude::*;
-use libadwaita::prelude::*;
+thread_local! {
+    /// The one live [`Shared`] (pages' callbacks reach it through [`shared`]).
+    static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+}
 
-use crate::state;
+/// The shared state, for callbacks built outside a `Shared` method.
+pub fn shared() -> Rc<Shared> {
+    CURRENT
+        .with(|current| current.borrow().clone())
+        .expect("Shared::new() must run first")
+}
 
-/// Shared UI state: bound widgets + daemon access + refresh plumbing.
+/// Shared UI state: bound pages + daemon access + refresh plumbing.
 pub struct Shared {
-    /// Page containers by name (rebuilt on refresh).
-    pages: Rc<RefCell<HashMap<String, gtk::Box>>>,
-    /// The pairing URI row on the pairing page.
-    offer_row: Rc<RefCell<Option<libadwaita::ActionRow>>>,
+    /// Page containers by name (their slots are rebuilt on refresh).
+    pages: Rc<RefCell<HashMap<String, Page>>>,
+    /// The page stack (for tile-driven page switches).
+    stack: Rc<RefCell<Option<gtk::Stack>>>,
+    /// The toast overlay (action feedback).
+    toasts: Rc<RefCell<Option<adw::ToastOverlay>>>,
+    /// The main window (parent for the file chooser).
+    window: Rc<RefCell<Option<gtk::Window>>>,
+    /// Theme choice ("auto", "light", "dark").
+    theme: String,
 }
 
 impl Shared {
-    /// New shared state.
+    /// New shared state (no process-wide handle yet — call [`Self::install`]).
     pub fn new() -> Self {
         Self {
             pages: Rc::new(RefCell::new(HashMap::new())),
-            offer_row: Rc::new(RefCell::new(None)),
+            stack: Rc::new(RefCell::new(None)),
+            toasts: Rc::new(RefCell::new(None)),
+            window: Rc::new(RefCell::new(None)),
+            theme: std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into()),
         }
     }
 
-    /// Human label for the current theme mode.
+    /// Install the process-wide handle so page callbacks can reach the state.
+    pub fn install(shared: Rc<Shared>) {
+        CURRENT.with(|current| *current.borrow_mut() = Some(shared));
+    }
+
+    /// Register a built page.
+    pub fn bind_page(&self, name: &str, page: Page) {
+        self.pages.borrow_mut().insert(name.to_string(), page);
+    }
+
+    /// Remember the page stack (tiles switch pages).
+    pub fn set_stack(&self, stack: &gtk::Stack) {
+        *self.stack.borrow_mut() = Some(stack.clone());
+    }
+
+    /// Remember the toast overlay (action feedback).
+    pub fn set_toast_overlay(&self, overlay: &adw::ToastOverlay) {
+        *self.toasts.borrow_mut() = Some(overlay.clone());
+    }
+
+    /// Remember the main window (parent for the file chooser).
+    pub fn set_window(&self, window: &gtk::Window) {
+        *self.window.borrow_mut() = Some(window.clone());
+    }
+
+    /// Show a page by stack name ("devices", "media", ...).
+    pub fn show_page(&self, name: &str) {
+        if let Some(stack) = self.stack.borrow().as_ref() {
+            stack.set_visible_child_name(name);
+        }
+    }
+
+    /// Show a short message.
+    pub fn toast(&self, message: &str) {
+        if let Some(overlay) = self.toasts.borrow().as_ref() {
+            overlay.add_toast(adw::Toast::new(message));
+        }
+    }
+
+    /// Theme choice.
+    pub fn theme(&self) -> &str {
+        &self.theme
+    }
+
+    /// Human label for the theme choice (settings rows, about text).
     pub fn theme_label(&self) -> &'static str {
-        match self.theme_choice().as_str() {
+        match self.theme.as_str() {
             "light" => "Light",
             "dark" => "Dark",
             _ => "Auto (system)",
         }
     }
 
-    /// Accent label for status lines.
-    pub fn accent_label(&self) -> &'static str {
-        Box::leak(self.accent().into_boxed_str())
+    /// Refresh every page slot from the daemon.
+    pub fn refresh(&self) {
+        for (name, page) in self.pages.borrow().iter() {
+            for slot in &page.slots {
+                let page_name = name.clone();
+                let source = slot.source;
+                let target = slot.target.clone();
+                fetch(request_for(source), move |response| {
+                    crate::pages::render(&page_name, source, &target, &response);
+                });
+            }
+        }
     }
 
-    /// Current theme choice ("auto", "light", "dark").
-    fn theme_choice(&self) -> String {
-        std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into())
-    }
-
-    /// Accent color name.
-    fn accent(&self) -> String {
-        std::env::var("ZYPHERKNOT_ACCENT").unwrap_or_else(|_| "blue".into())
-    }
-
-    /// Register a page container for later refreshes.
-    pub fn bind_page(&self, name: &str, container: gtk::Box) {
-        self.pages.borrow_mut().insert(name.to_string(), container);
-    }
-
-    /// Remember the pairing-link row so offers can update it.
-    pub fn set_offer_row(&self, row: libadwaita::ActionRow) {
-        *self.offer_row.borrow_mut() = Some(row);
-    }
-
-    // --- actions (each is one daemon call + a refresh) ----------------------
+    // --- actions (each is one daemon call) ---------------------------------
 
     /// Send clipboard text to paired devices.
     pub fn send_clipboard(&self, text: &str) {
-        self.call_async(
-            json!({"cmd": "clip", "action": "set", "text": text}),
-            "clipboard set",
-        );
+        self.act(json!({"cmd": "clip", "action": "set", "text": text}));
     }
 
-    /// Offer a file to paired devices.
-    pub fn send_file(&self, path: std::path::PathBuf) {
-        self.call_async(
-            json!({"cmd": "send", "path": path.to_string_lossy()}),
-            "file offered",
-        );
-    }
-
-    /// Start a pairing offer (QR) and show the URI.
-    pub fn start_offer(&self) {
-        let offer_row = self.offer_row.borrow().clone();
-        fetch(json!({"cmd": "offer"}), move |result| {
-            if let Some(uri) = result.get("uri").and_then(|v| v.as_str()) {
-                if let Some(row) = offer_row.as_ref() {
-                    row.set_subtitle(uri);
-                    row.set_visible(true);
+    /// Offer a host file to a device ("" = every paired device).
+    pub fn send_file(&self, fingerprint: &str) {
+        let window = self.window.borrow().clone();
+        let fingerprint = fingerprint.to_string();
+        let dialog = gtk::FileDialog::new();
+        let Some(window) = window else {
+            self.toast("Open the window first");
+            return;
+        };
+        dialog.open(Some(&window), None::<&gio::Cancellable>, move |result| {
+            match result {
+                Ok(file) => {
+                    let Some(path) = file.path() else {
+                        return;
+                    };
+                    let Some(shared) = CURRENT.with(|c| c.borrow().clone()) else {
+                        return;
+                    };
+                    shared.act(json!({"cmd": "send", "path": path.to_string_lossy(),
+                                      "fingerprint": fingerprint}));
+                }
+                Err(error) => {
+                    if let Some(shared) = CURRENT.with(|c| c.borrow().clone()) {
+                        shared.toast(&format!("No file chosen ({error})"));
+                    }
                 }
             }
         });
     }
 
-    /// Approve or reject a pending pairing.
-    #[allow(dead_code)] // used by the pairing page's approve/reject buttons
-    pub fn decide(&self, fingerprint: &str, approve: bool) {
-        let cmd = if approve { "approve" } else { "reject" };
-        self.call_async(
-            json!({"cmd": cmd, "fp": fingerprint}),
-            "pairing updated",
-        );
-    }
-
-    // --- refresh -------------------------------------------------------------
-
-    /// Refresh every page from the daemon.
-    pub fn refresh(&self) {
-        for page in ["overview", "clipboard", "files", "battery", "pairing"] {
-            let request = match page {
-                "overview" => json!({"cmd": "status"}),
-                "clipboard" => json!({"cmd": "clip", "action": "history"}),
-                "files" => json!({"cmd": "transfers"}),
-                "battery" => json!({"cmd": "battery"}),
-                "pairing" => json!({"cmd": "pending"}),
-                _ => continue,
-            };
-            self.refresh_page(page, request);
-        }
-    }
-
-    /// Refresh one page.
-    fn refresh_page(&self, page: &'static str, request: Value) {
-        let pages = self.pages.clone();
-        fetch(request, move |result| {
-            if let Some(container) = pages.borrow().get(page) {
-                render(page, container, &result);
+    /// Start an offer (pairing): the daemon answers with the code.
+    pub fn offer(&self) {
+        fetch(json!({"cmd": "offer"}), |response| {
+            if response.get("ok") == Some(&Value::Bool(true)) {
+                let code = response["code"].as_str().unwrap_or("?");
+                shared().toast(&format!("Pairing code {code} — enter it on the phone"));
+            } else {
+                shared().toast("Could not start pairing");
             }
         });
     }
 
-    /// Fire-and-forget daemon call with a log line.
-    fn call_async(&self, request: Value, what: &'static str) {
-        fetch(request, move |_| eprintln!("zypherknot-ui: {what}"));
+    /// Approve a pending pairing.
+    pub fn approve(&self, fingerprint: &str) {
+        self.act(json!({"cmd": "approve", "fp": fingerprint}));
+    }
+
+    /// Reject a pending pairing.
+    pub fn reject(&self, fingerprint: &str) {
+        self.act(json!({"cmd": "reject", "fp": fingerprint}));
+    }
+
+    /// Revoke a paired device.
+    pub fn revoke(&self, fingerprint: &str) {
+        self.act(json!({"cmd": "revoke", "fp": fingerprint}));
+    }
+
+    /// Media transport command ("play-pause", "next", "previous", "stop").
+    pub fn media(&self, action: &str) {
+        self.act(json!({"cmd": "media", "action": action}));
+    }
+
+    /// Set the host output volume (percent).
+    pub fn volume(&self, percent: i64) {
+        self.act(json!({"cmd": "volume", "percent": percent}));
+    }
+
+    /// Virtual second screen: "create" or "destroy".
+    pub fn vdisplay(&self, action: &str) {
+        self.act(json!({"cmd": "vdisplay", "action": action}));
+    }
+
+    /// Beep on this PC (a phone can ask for this to find it).
+    pub fn ring(&self) {
+        self.act(json!({"cmd": "ring", "seconds": 3}));
+    }
+
+    /// Post a desktop notification through zkd.
+    pub fn notify(&self, title: &str, body: &str) {
+        self.act(json!({"cmd": "notify", "title": title, "body": body}));
+    }
+
+    /// One daemon call, then refresh the pages.
+    fn act(&self, request: Value) {
+        call_async(request);
+        self.refresh();
     }
 }
 
@@ -144,8 +223,21 @@ impl Default for Shared {
     }
 }
 
-/// Call the daemon off the UI thread and hand the result back to the main
-/// loop (glib 0.20: `MainContext::channel` is gone — join handle + future).
+/// Daemon request for a slot source.
+fn request_for(source: &str) -> Value {
+    match source {
+        "status" => json!({"cmd": "status"}),
+        "pending" => json!({"cmd": "pending"}),
+        "players" => json!({"cmd": "players"}),
+        "clip" => json!({"cmd": "clip", "action": "history"}),
+        "transfers" => json!({"cmd": "transfers"}),
+        "battery" => json!({"cmd": "battery"}),
+        "caps" => json!({"cmd": "caps"}),
+        _ => json!({"cmd": "status"}),
+    }
+}
+
+/// Call the daemon off the UI thread and hand the result back to the main loop.
 fn fetch<F>(request: Value, then: F)
 where
     F: FnOnce(Value) + 'static,
@@ -158,6 +250,13 @@ where
     });
 }
 
+/// Fire-and-forget daemon call.
+fn call_async(request: Value) {
+    gio::spawn_blocking(move || {
+        let _ = call_or_empty(&request);
+    });
+}
+
 /// Daemon call that maps failures to a readable JSON error.
 fn call_or_empty(request: &Value) -> Value {
     match client::call(request) {
@@ -166,124 +265,30 @@ fn call_or_empty(request: &Value) -> Value {
     }
 }
 
-/// Render one page from its daemon response.
-fn render(page: &str, container: &gtk::Box, response: &Value) {
-    // A missing daemon must read as a state, not as a page full of "?".
-    if response.get("ok") == Some(&Value::Bool(false)) {
-        let message = response
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("cannot reach zkd");
-        let short = message.lines().next().unwrap_or(message);
-        if let Some(list) = first_list_box(container.upcast_ref()) {
-            let label = gtk::Label::new(Some(&format!(
-                "zkd is not running — start it with: systemctl --user start zypherknotd\n({short})"
-            )));
-            label.add_css_class("dim-label");
-            label.set_wrap(true);
-            fill_list_box(&list, &[], short);
-        }
-        return;
-    }
-    let now = state_now_ms();
-    match page {
-        "overview" => {
-            let mut lines: Vec<String> = Vec::new();
-            for row in state::status_rows(response, now) {
-                lines.push(crate::pages::info_line(&row));
-            }
-            let devices: Vec<String> = state::device_rows(response)
-                .into_iter()
-                .map(|d| {
-                    let status = if d.revoked {
-                        "revoked"
-                    } else if d.connected {
-                        "connected"
-                    } else {
-                        "paired"
-                    };
-                    crate::pages::device_line(&d.name, &d.fingerprint, status)
-                })
-                .collect();
-            if devices.is_empty() {
-                lines.push("No paired devices".into());
-            } else {
-                lines.extend(devices);
-            }
-            fill_first_list(container, &lines);
-        }
-        "clipboard" => {
-            let lines: Vec<String> = state::clip_rows(response, now)
-                .into_iter()
-                .map(|r| crate::pages::clipboard_line(r.revision, &r.kind, &r.age))
-                .collect();
-            fill_first_list(container, &lines);
-        }
-        "files" => {
-            let lines: Vec<String> = state::transfer_rows(response)
-                .into_iter()
-                .map(|t| {
-                    crate::pages::transfer_line(&t.id, &t.name, t.percent, t.size, &t.direction)
-                })
-                .collect();
-            fill_first_list(container, &lines);
-        }
-        "battery" => {
-            let lines: Vec<String> = state::battery_rows(response)
-                .into_iter()
-                .map(|b| {
-                    crate::pages::battery_line(&b.owner, &state::format_battery(&b))
-                })
-                .collect();
-            fill_first_list(container, &lines);
-        }
-        "pairing" => {
-            let lines: Vec<String> = state::pending_rows(response)
-                .into_iter()
-                .map(|p| crate::pages::pending_line(&p.name, &p.code, &p.sas))
-                .collect();
-            fill_first_list(container, &lines);
-        }
-        _ => {}
-    }
-}
-
-/// Fill the first ListBox inside a page container.
-fn fill_first_list(container: &gtk::Box, lines: &[String]) {
-    if let Some(list) = first_list_box(container.upcast_ref()) {
-        crate::pages::fill_list(&list, lines, if lines.is_empty() { "—" } else { "" });
-    }
-}
-
-/// Fill a list box directly (used by the daemon-down state).
-fn fill_list_box(list: &gtk::ListBox, lines: &[String], empty: &str) {
-    crate::pages::fill_list(list, lines, empty);
-}
-
-/// Depth-first search for the first ListBox in the widget tree.
-fn first_list_box(widget: &gtk::Widget) -> Option<gtk::ListBox> {
-    if let Some(list) = widget.downcast_ref::<gtk::ListBox>() {
-        return Some(list.clone());
-    }
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        if let Some(found) = first_list_box(&current) {
-            return Some(found);
-        }
-        child = current.next_sibling();
-    }
-    None
-}
-
-/// Current unix time in ms (for relative ages).
-pub fn state_now_ms() -> u64 {
+/// Unix epoch milliseconds.
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Silence unused-import lint for the pages module import.
-#[allow(unused_imports)]
-use crate::state as _state;
+    #[test]
+    fn every_slot_source_maps_to_a_request() {
+        for source in [
+            "status", "pending", "players", "clip", "transfers", "caps", "battery",
+        ] {
+            let request = request_for(source);
+            assert!(request.get("cmd").is_some(), "{source} needs a daemon cmd");
+        }
+    }
+
+    #[test]
+    fn unknown_source_degrades_to_status() {
+        assert_eq!(request_for("nonsense")["cmd"], "status");
+    }
+}

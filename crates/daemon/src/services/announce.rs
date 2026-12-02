@@ -70,6 +70,23 @@ pub fn bind_mdns_socket() -> std::io::Result<tokio::net::UdpSocket> {
     ))
 }
 
+
+/// Run the announce loop until cancelled.
+///
+/// Binds `0.0.0.0:<MDNS_PORT>` cooperatively and sends to the mDNS group each
+/// interval.
+pub async fn run(
+    mdns_group: std::net::SocketAddr,
+    packet: Vec<u8>,
+    interval: Duration,
+) -> std::io::Result<()> {
+    let socket = bind_mdns_socket()?;
+    loop {
+        socket.send_to(&packet, mdns_group).await?;
+        tokio::time::sleep(interval).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,21 +146,5 @@ mod tests {
         assert_eq!(peer.port, 47891);
         assert_eq!(peer.caps, 7);
         assert_eq!(peer.session.as_deref(), Some("x11"));
-    }
-}
-
-/// Run the announce loop until cancelled.
-///
-/// Binds `0.0.0.0:<MDNS_PORT>` cooperatively and sends to the mDNS group each
-/// interval.
-pub async fn run(
-    mdns_group: std::net::SocketAddr,
-    packet: Vec<u8>,
-    interval: Duration,
-) -> std::io::Result<()> {
-    let socket = bind_mdns_socket()?;
-    loop {
-        socket.send_to(&packet, mdns_group).await?;
-        tokio::time::sleep(interval).await;
     }
 }

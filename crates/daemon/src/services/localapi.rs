@@ -4,7 +4,7 @@
 //! The socket is never exposed over TCP and carries no secrets: it is a
 //! local control surface guarded by filesystem permissions (0700 dir).
 //!
-//! Requests:  {"cmd":"status"|"offer"|"devices"|"pending"|"approve"|"reject"|"revoke"|"caps"}
+//! Requests:  {"cmd":"status"|"offer"|"devices"|"pending"|"approve"|"reject"|"revoke"|"caps"|"players"|"ring"}
 //! Responses: {"ok":true,...} or {"ok":false,"error":"..."}
 
 use std::sync::Arc;
@@ -309,14 +309,39 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
         }
         "players" => {
             match crate::services::media::snapshot().await {
-                Ok(players) => json!({
-                    "ok": true,
-                    "players": players.iter().map(|p| json!({
-                        "identity": p.identity, "playing": p.playing,
-                    })).collect::<Vec<_>>(),
-                }),
+                Ok(players) => {
+                    // Audio device names ride along so the client's Speaker
+                    // Group card can name the sink/source without a second call.
+                    let sinks = crate::services::vspk::list_sinks()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|d| d.name)
+                        .collect::<Vec<_>>();
+                    let sources = crate::services::vmic::list_sources()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|d| d.name)
+                        .collect::<Vec<_>>();
+                    json!({
+                        "ok": true,
+                        "players": players.iter().map(|p| json!({
+                            "identity": p.identity, "playing": p.playing,
+                        })).collect::<Vec<_>>(),
+                        "audio": {"sinks": sinks, "sources": sources},
+                    })
+                }
                 Err(reason) => json!({"ok": false, "error": reason}),
             }
+        }
+        "ring" => {
+            // F19, host side: beep so a paired phone can find this PC.
+            let seconds = request
+                .get("seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(3)
+                .min(60);
+            crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
+            json!({"ok": true, "seconds": seconds})
         }
         "media" => {
             let action = request.get("action").and_then(Value::as_str).unwrap_or("");

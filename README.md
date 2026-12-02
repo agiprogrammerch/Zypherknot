@@ -44,7 +44,7 @@ Prerequisite for the Rust workspace: `protoc` (protobuf-compiler, used by
 binary with `PROTOC=/path/to/bin/protoc cargo build`.
 
 ```sh
-cargo build                     # workspace: zk-core, zkd, zypherknot
+cargo build                     # workspace: zk-core, zkd, zypherknot-ui
 cargo test                      # unit tests (bounded types, cap bits, daemon e2e)
 cargo run -p zkd                # host daemon: mDNS announce + TLS listener + pairing
 cargo run -p zypherknot version # CLI (talks to zkd over the local UDS)

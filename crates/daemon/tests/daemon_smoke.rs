@@ -37,7 +37,6 @@ async fn boot() -> (u16, u16, tempfile::TempDir, tokio::task::JoinHandle<()>) {
     let handle = tokio::spawn(async move {
         let _ = supervisor.run().await;
     });
-    let data_port = data_port; // moved into the assertion block below
 
     // Wait for the UDS socket to appear (daemon startup bound).
     let socket = dir.path().join("zypherknot/zypherknot.sock");

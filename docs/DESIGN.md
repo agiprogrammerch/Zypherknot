@@ -1,0 +1,81 @@
+# Zypherknot design language
+
+One product, two clients. The GNOME client (GTK4 + libadwaita, Rust) and the
+Android client (Jetpack Compose, Kotlin) are built from the same numbers and
+the same page set, so a user who learns one learns the other.
+
+This file pins that language down; new UI work follows it.
+
+## Canvas
+
+| | |
+|---|---|
+| Background | soft diagonal gradient, warm peach → blush → mint |
+| Cards | near-white surface, 24 dp corner radius, one soft shadow |
+| Accent | **teal `#0E9F8A`** — the only accent in the product |
+| Ink | `#1F2937` for headings, `#6B7280` for descriptions |
+| Tiles | 18 dp corners, glyph above a short label |
+| Status | green `#10B981` for connected, grey `#9CA3AF` for offline |
+
+Dark mode follows the system on both platforms (Adwaita's `StyleManager` on
+Linux, `isSystemInDarkTheme()` on Android).
+
+## Navigation: the same five destinations, in the same order
+
+`Devices` · `Media` · `Clipboard` · `Files` · `Notifications`
+
+- Linux: a narrow rail on the left of an `AdwOverlaySplitView`
+  (`crates/ui/src/main.rs`, `pages::NAV_LABELS`).
+- Android: a `NavigationRail` when the window is ≥ 600 dp wide, a
+  `NavigationBar` otherwise (`ui/ZypherknotApp.kt`), one `enum class ZkPage`
+  driving both.
+
+## Pages and what they show
+
+| Page | Contents | Daemon data |
+|---|---|---|
+| Devices | this-PC card, connected devices, battery, pairing approvals, "Pair a new device" | `status`, `pending`, `battery` |
+| Media | transport controls, volume, speaker-group, player list, wireless audio devices | `players` (with `audio.sinks` / `audio.sources`) |
+| Clipboard | send box + clipboard history (newest first) | `clip history` |
+| Files | action-tile grid (Send File / Speaker / Second Screen / Microphone / Find this PC / Sync Clipboard) + live transfers | `transfers` |
+| Notifications | relay explanation, listener state, test notification, connected devices | `caps` |
+
+### Composition rule (Linux)
+
+`crates/ui/src/pages/mod.rs` gives each page a **fixed** area (chrome the user
+interacts with: entries, buttons, sliders) and one or more **slots**
+(daemon-driven boxes). The 2-second poll only rebuilds slots, so a send box or
+volume slider never disappears under the user's cursor. Widgets render from the
+pure functions in `crates/ui/src/state.rs`; callbacks hold no logic — each
+action is exactly one daemon call followed by a refresh.
+
+### Honesty rule (both platforms)
+
+A page never claims a state it does not have. When the daemon or the host is
+unreachable, the page says so once ("zkd is not running — start it with:
+`systemctl --user start zypherknotd`") instead of filling with `?`. On Android,
+where the control client is still to come (M1), actions read as disabled with an
+explanation rather than pretending to work.
+
+## Actions → daemon commands
+
+| UI action | Request |
+|---|---|
+| Send clipboard text | `{"cmd":"clip","action":"set","text":...}` |
+| Clipboard history | `{"cmd":"clip","action":"history"}` |
+| Send a file | `{"cmd":"send","path":...}` (`fingerprint` empty = every paired device) |
+| Transport | `{"cmd":"media","action":"previous\|play-pause\|next\|stop"}` |
+| Volume | `{"cmd":"volume","percent":N}` |
+| Second screen | `{"cmd":"vdisplay","action":"create\|destroy"}` |
+| Find this PC | `{"cmd":"ring","seconds":N}` (host-side beep) |
+| Test notification | `{"cmd":"notify","title":...}` |
+| Pairing | `{"cmd":"offer"}` / `{"cmd":"approve","fp":...}` / `{"cmd":"reject","fp":...}` / `{"cmd":"revoke","fp":...}` |
+| Dashboards | `{"cmd":"status"}`, `{"cmd":"pending"}`, `{"cmd":"battery"}`, `{"cmd":"players"}`, `{"cmd":"transfers"}`, `{"cmd":"caps"}` |
+
+`crates/daemon/src/services/localapi.rs` documents the full list.
+
+## Memory posture
+
+The UI is one process with one 2-second timer and background socket calls
+(`docs/MEMORY_BUDGET.md`): no per-action threads, no polling per widget, and
+the Android client renders from immutable snapshots.

@@ -1,0 +1,221 @@
+//! Devices dashboard — "All your devices in one dashboard".
+
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use serde_json::Value;
+
+use super::{card, device_line, info_line, page_container, pairing_line, row, slot_box};
+use crate::app::Shared;
+use crate::state;
+
+/// Build the page.
+pub fn page(shared: &Rc<Shared>) -> super::Page {
+    let mut page = page_container("Devices");
+
+    // Static chrome: the pairing entry point (this PC advertises; the phone
+    // scans and shows a 6-digit code to compare).
+    let pair_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    pair_row.set_hexpand(true);
+    let pair_button = gtk::Button::with_label("Pair a new device");
+    pair_button.add_css_class("accent-bg");
+    {
+        let shared = shared.clone();
+        pair_button.connect_clicked(move |_| shared.offer());
+    }
+    pair_row.append(&pair_button);
+    let hint = gtk::Label::new(Some("Shows a code the phone compares against."));
+    hint.add_css_class("dim-label");
+    hint.set_hexpand(true);
+    hint.set_halign(gtk::Align::Start);
+    pair_row.append(&hint);
+    page.fixed.append(&pair_row);
+
+    // Daemon-backed regions (bottom: approvals, dashboard, batteries).
+    let pending_target = slot_box();
+    let status_target = slot_box();
+    let battery_target = slot_box();
+    page.fixed.append(&pending_target);
+    page.fixed.append(&status_target);
+    page.fixed.append(&battery_target);
+    page.slots.push(super::Slot {
+        source: "pending",
+        target: pending_target,
+    });
+    page.slots.push(super::Slot {
+        source: "status",
+        target: status_target,
+    });
+    page.slots.push(super::Slot {
+        source: "battery",
+        target: battery_target,
+    });
+    page
+}
+
+/// Render the `status` response (this PC + paired devices).
+pub fn status(target: &gtk::Box, response: &Value) {
+    // Hero card: this PC.
+    let host = card(
+        Some("This PC"),
+        Some(response["session"].as_str().unwrap_or("unknown session")),
+    );
+    host.append(&info_line(
+        "Port",
+        &response["listen_port"].as_u64().unwrap_or(0).to_string(),
+    ));
+    let fingerprint = response["fingerprint"].as_str().unwrap_or("");
+    if !fingerprint.is_empty() {
+        host.append(&info_line(
+            "Fingerprint",
+            &state::short_fingerprint(fingerprint),
+        ));
+    }
+    let announced = response["caps"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    if !announced.is_empty() {
+        host.append(&info_line("Sharing", &announced));
+    }
+    target.append(&host);
+
+    // Paired devices.
+    let devices = state::device_rows(response);
+    if devices.is_empty() {
+        target.append(&card(
+            Some("Connected Devices"),
+            Some("Nothing paired yet — pair a phone to see it here."),
+        ));
+        return;
+    }
+    let list = card(Some("Connected Devices"), None);
+    for device in &devices {
+        let status_text = if device.revoked {
+            "revoked"
+        } else if device.connected {
+            "connected"
+        } else {
+            "paired"
+        };
+        let label = gtk::Label::new(Some(&device_line(
+            &device.name,
+            &device.fingerprint,
+            status_text,
+        )));
+        let mut buttons = Vec::new();
+        if device.connected && !device.revoked {
+            let send = gtk::Button::with_label("Send file");
+            {
+                let shared = shared_in_callback();
+                let fingerprint = device.fingerprint.clone();
+                send.connect_clicked(move |_| shared.send_file(&fingerprint));
+            }
+            buttons.push(send);
+        }
+        if !device.revoked {
+            let revoke = gtk::Button::with_label("Revoke");
+            {
+                let shared = shared_in_callback();
+                let fingerprint = device.fingerprint.clone();
+                revoke.connect_clicked(move |_| shared.revoke(&fingerprint));
+            }
+            buttons.push(revoke);
+        }
+        list.append(&row(&label, &buttons));
+    }
+    target.append(&list);
+}
+
+/// Render the `pending` response (pairings waiting for approval).
+pub fn pending(target: &gtk::Box, response: &Value) {
+    for waiting in state::pending_rows(response) {
+        let card_box = card(
+            Some("Pairing request"),
+            Some(&pairing_line(&waiting.name, &waiting.code, &waiting.sas)),
+        );
+        let instructions = gtk::Label::new(Some(
+            "Compare the code and the words with the phone, then approve.",
+        ));
+        instructions.add_css_class("dim-label");
+        instructions.set_wrap(true);
+        instructions.set_halign(gtk::Align::Start);
+        card_box.append(&instructions);
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        let approve = gtk::Button::with_label("Approve");
+        approve.add_css_class("accent-bg");
+        let reject = gtk::Button::with_label("Reject");
+        {
+            let shared = shared_in_callback();
+            let fingerprint = waiting.fingerprint.clone();
+            approve.connect_clicked(move |_| shared.approve(&fingerprint));
+        }
+        {
+            let shared = shared_in_callback();
+            let fingerprint = waiting.fingerprint.clone();
+            reject.connect_clicked(move |_| shared.reject(&fingerprint));
+        }
+        buttons.append(&approve);
+        buttons.append(&reject);
+        card_box.append(&buttons);
+        target.append(&card_box);
+    }
+}
+
+/// Render the `battery` response (this PC first, then paired devices).
+pub fn battery(target: &gtk::Box, response: &Value) {
+    let rows = state::battery_rows(response);
+    if rows.is_empty() {
+        return;
+    }
+    let card_box = card(Some("Battery"), None);
+    for row in &rows {
+        card_box.append(&info_line(&row.owner, &state::format_battery(row)));
+    }
+    target.append(&card_box);
+}
+
+/// The shared state the page callbacks act on (installed by [`Shared::new`]).
+fn shared_in_callback() -> Rc<Shared> {
+    crate::app::shared()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn status_rows_drive_the_dashboard() {
+        let fp = "ab".repeat(32);
+        let status = json!({
+            "session": "wayland",
+            "listen_port": 47891,
+            "fingerprint": fp,
+            "caps": ["clipboard", "transfer"],
+            "connected_devices": [fp.clone()],
+            "paired_devices": [{"name": "Pixel", "revoked": false, "fingerprint": fp}],
+        });
+        let rows = state::device_rows(&status);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].connected);
+    }
+
+    #[test]
+    fn pending_rows_have_code_and_sas() {
+        let pending = json!({"pending": [{
+            "fingerprint": "cc".repeat(32), "name": "Pixel",
+            "code": "123456", "sas": "cedar-tiger-canoe-ember 4271",
+        }]});
+        let rows = state::pending_rows(&pending);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].code, "123456");
+    }
+}
