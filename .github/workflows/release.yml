@@ -204,7 +204,7 @@ jobs:
           set -uo pipefail
           tag="$TAG"
           version="${tag#v}"
-          echo "downloaded artifacts:"; find artifacts -type f 2>/dev/null | sed 's/^/  /' || true'
+          echo "downloaded artifacts:"; find artifacts -type f 2>/dev/null | sed 's/^/  /' || true
 
           # The APK may land flat or under its artifact directory, depending on
           # how the runner unpacks merged artifacts: find it either way.
