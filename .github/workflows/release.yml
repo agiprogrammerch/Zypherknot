@@ -112,6 +112,28 @@ jobs:
             sleep 30
           done
 
+      # Optional real signing: without these secrets the APK is signed with
+      # the debug key (installable, but anyone can sign an update for it).
+      - name: Decode the release keystore, if configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ZYPKHERKNOT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ZYPKHERKNOT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ZYPKHERKNOT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ZYPKHERKNOT_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "no release keystore secret: signing with the debug key"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "ZYPKHERKNOT_KEYSTORE=$RUNNER_TEMP/release.keystore"
+            echo "ZYPKHERKNOT_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ZYPKHERKNOT_KEY_ALIAS=$KEY_ALIAS"
+            echo "ZYPKHERKNOT_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "release keystore decoded: $(ls -l "$RUNNER_TEMP/release.keystore" | awk '{print $5}') bytes"
+
       # Debug stays a workflow artifact (handy in CI); the release carries
       # exactly one APK — the release build.
       - name: Upload the debug APK (workflow artifact only)
@@ -158,7 +180,7 @@ jobs:
 
           ## Contents
           - zypherknot_v${tag#v}_amd64.deb - Linux host daemon + GNOME client (GTK4/libadwaita)
-          - zypherknot_v${tag#v}_android.apk - the Android client, release build (unsigned: add a
+          - zypherknot_v${tag#v}_android.apk - the Android client, release build
             signing config in CI secrets to sign; the debug APK stays a workflow artifact)
 
           ## Install

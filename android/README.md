@@ -31,6 +31,26 @@ supported rather than merely installable:
 ```sh
 ./gradlew assembleDebug assembleRelease lintDebug test    # runs in CI
 
+## Signing
+
+The release build is always signed, because an unsigned APK cannot be
+installed at all:
+
+- CI secrets `ZYPKHERKNOT_KEYSTORE_BASE64`, `ZYPKHERKNOT_KEYSTORE_PASSWORD`,
+  `ZYPKHERKNOT_KEY_ALIAS` and `ZYPKHERKNOT_KEY_PASSWORD` sign it with a real
+  release key (the workflow writes the keystore to a file and exports
+  `ZYPKHERKNOT_KEYSTORE`).
+- Without those secrets it falls back to the debug key — installable, but
+  anyone can then sign an "update" for the app. For a real release, create the
+  key once and add the four secrets:
+
+      keytool -genkeypair -v -keystore zypherknot.keystore \
+        -alias zypherknot -keyalg RSA -keysize 4096 -validity 10000
+      base64 -w0 zypherknot.keystore      # -> ZYPKHERKNOT_KEYSTORE_BASE64
+
+The keystore never enters the repo (`.gitignore` covers `*.keystore`,
+`*.jks`, `keystore.properties`).
+
 The pairing QR is scanned in-app: `zxing-android-embedded` bundles zxing's core
 (no Play Services, works from API 24) and the camera permission is optional —
 a phone without a camera pairs by pasting the link instead.

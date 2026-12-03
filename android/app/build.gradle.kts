@@ -24,6 +24,23 @@ android {
         multiDexEnabled = true
     }
 
+    signingConfigs {
+        // A real release key is injected by CI as secrets (see
+        // .github/workflows/release.yml and android/README.md). When the
+        // keystore is absent the config is not created at all, and
+        // buildTypes.release falls back to the debug key — an unsigned APK
+        // cannot be installed on a device at all.
+        val keystore = System.getenv("ZYPKHERKNOT_KEYSTORE")
+        if (!keystore.isNullOrBlank() && file(keystore).exists()) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("ZYPKHERKNOT_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ZYPKHERKNOT_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ZYPKHERKNOT_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
             // R8 + resource shrinking: smaller dex, fewer loaded classes, less
@@ -34,9 +51,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Signing is injected via CI secrets when present; the checked-in
-            // config deliberately has no keystore (see .gitignore).
+            // Signed with the release key when CI provides one (secrets:
+            // ZYPKHERKNOT_KEYSTORE*), otherwise with the debug key, so every
+            // published APK is installable. The checked-in config still
+            // deliberately holds no keystore (see .gitignore).
             signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"
