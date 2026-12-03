@@ -171,4 +171,10 @@ jobs:
           fi
 
       - name: List what was published
-        run: gh release view "$TAG" --json assets --jq '.assets[].name'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          tag="$TAG"
+          gh release view "$tag" --json assets --jq '.assets[].name'
+          echo "published $tag" >> "$GITHUB_STEP_SUMMARY"
