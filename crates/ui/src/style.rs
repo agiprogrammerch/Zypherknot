@@ -126,6 +126,36 @@ headerbar, headerbar.deck, .zk-canvas {
   background-color: rgba(14, 159, 138, 0.16);
 }
 
+/* ---- Pairing QR -------------------------------------------------------- */
+.qr-frame {
+  margin-top: 6px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background-color: #FFFFFF;
+}
+.pair-code {
+  font-size: 26pt;
+  font-weight: 800;
+  color: #1F2937;
+  letter-spacing: 8pt;
+}
+.pair-uri {
+  font-family: monospace;
+  font-size: 8pt;
+  color: #6B7280;
+}
+
+/* ---- Header badges ----------------------------------------------------- */
+.pill-button {
+  background: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  box-shadow: none;
+}
+.pill-button:hover { background-color: rgba(14, 159, 138, 0.10); }
+.pill-on  { color: #10B981; font-weight: 700; font-size: 9pt; }
+.pill-off { color: #9CA3AF; font-weight: 700; font-size: 9pt; }
+
 /* ---- Scrolling content pages ------------------------------------------- */
 .zk-page {
   margin: 12px;

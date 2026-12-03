@@ -361,7 +361,7 @@ impl Supervisor {
         let paired = pairing.lock().await.store().devices().iter().filter(|d| !d.revoked).count();
         if paired == 0 {
             eprintln!(
-                "zkd: no devices paired. Run `zypherknot pair` and scan the URI on your phone."
+                "zkd: no devices paired yet. Open the Zypherknot app and pair a phone — it shows the pairing QR."
             );
         } else {
             eprintln!("zkd: {paired} paired device(s) restored");

@@ -50,18 +50,21 @@ import app.zypherknot.ui.theme.zkCanvasBrush
 @Composable
 fun ZypherknotApp(
     device: LocalDevice,
-    // Prefilled pairing link (a zypherknot://pair deep link).
-    initialPairUri: String = "",
     listenerEnabled: Boolean,
     link: HostLink,
+    // Pairing state comes from the activity: a deep link, a pasted link and a
+    // scanned QR all arrive through the same door (see MainActivity).
+    pairUri: String,
+    pairResult: String?,
+    onPairUriChange: (String) -> Unit,
+    onValidatePairing: () -> Unit,
+    onScanQr: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onTile: (String) -> Unit,
     onHostAction: (String) -> Unit = {},
 ) {
     var page by remember { mutableStateOf(ZkPage.Devices) }
-    var pairUri by remember { mutableStateOf(initialPairUri) }
-    var pairResult by remember { mutableStateOf<String?>(null) }
     var clipText by remember { mutableStateOf("") }
     var notifyTitle by remember { mutableStateOf("") }
 
@@ -105,10 +108,11 @@ fun ZypherknotApp(
                             ZkPage.Devices -> DevicesPage(
                                 device = device,
                                 link = link,
-                                uri = pairUri,
-                                onUriChange = { pairUri = it; pairResult = null },
+                                pairUri = pairUri,
                                 pairResult = pairResult,
-                                onPair = { pairResult = validatePairingLink(pairUri) },
+                                onPairUriChange = onPairUriChange,
+                                onValidatePairing = onValidatePairing,
+                                onScanQr = onScanQr,
                                 onOpenNotificationAccess = onOpenNotificationAccess,
                                 onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                             )

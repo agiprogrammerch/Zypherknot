@@ -5,11 +5,12 @@
 //! themselves hold no state. That keeps the memory flat (docs/MEMORY_BUDGET.md):
 //! one process, one 2-second poll, no per-action threads of its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gio::prelude::FileExt;
+use gtk::prelude::*;
 use libadwaita as adw;
 use serde_json::{json, Value};
 
@@ -28,6 +29,9 @@ pub fn shared() -> Rc<Shared> {
         .expect("Shared::new() must run first")
 }
 
+/// Builds the pairing card whenever a fresh offer arrives.
+type PairCardBuilder = Rc<dyn Fn(&Value)>;
+
 /// Shared UI state: bound pages + daemon access + refresh plumbing.
 pub struct Shared {
     /// Page containers by name (their slots are rebuilt on refresh).
@@ -38,8 +42,18 @@ pub struct Shared {
     toasts: Rc<RefCell<Option<adw::ToastOverlay>>>,
     /// The main window (parent for the file chooser).
     window: Rc<RefCell<Option<gtk::Window>>>,
-    /// Theme choice ("auto", "light", "dark").
-    theme: String,
+    /// Theme choice ("auto", "light", "dark") — the header can change it.
+    theme: Rc<RefCell<String>>,
+    /// The header's theme label (kept in sync with the choice).
+    theme_label: Rc<RefCell<Option<gtk::Label>>>,
+    /// The header's daemon badge ("● Running" / "● Stopped").
+    daemon_label: Rc<RefCell<Option<gtk::Label>>>,
+    /// Whether the last daemon call answered.
+    daemon_running: Rc<Cell<bool>>,
+    /// The last `status` response (the badge's detail toast).
+    last_status: Rc<RefCell<Option<Value>>>,
+    /// Builds the pairing card whenever a fresh offer arrives.
+    pair_card: Rc<RefCell<Option<PairCardBuilder>>>,
 }
 
 impl Shared {
@@ -50,7 +64,14 @@ impl Shared {
             stack: Rc::new(RefCell::new(None)),
             toasts: Rc::new(RefCell::new(None)),
             window: Rc::new(RefCell::new(None)),
-            theme: std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into()),
+            theme: Rc::new(RefCell::new(
+                std::env::var("ZYPHERKNOT_THEME").unwrap_or_else(|_| "auto".into()),
+            )),
+            theme_label: Rc::new(RefCell::new(None)),
+            daemon_label: Rc::new(RefCell::new(None)),
+            daemon_running: Rc::new(Cell::new(false)),
+            last_status: Rc::new(RefCell::new(None)),
+            pair_card: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -79,6 +100,22 @@ impl Shared {
         *self.window.borrow_mut() = Some(window.clone());
     }
 
+    /// Remember the header's theme label.
+    pub fn set_theme_label(&self, label: &gtk::Label) {
+        *self.theme_label.borrow_mut() = Some(label.clone());
+    }
+
+    /// Remember the header's daemon badge.
+    pub fn set_daemon_label(&self, label: &gtk::Label) {
+        *self.daemon_label.borrow_mut() = Some(label.clone());
+        self.paint_daemon_label();
+    }
+
+    /// Install the pairing-card builder (the Devices page shows the QR).
+    pub fn set_pair_card<F: Fn(&Value) + 'static>(&self, build: F) {
+        *self.pair_card.borrow_mut() = Some(Rc::new(build));
+    }
+
     /// Show a page by stack name ("devices", "media", ...).
     pub fn show_page(&self, name: &str) {
         if let Some(stack) = self.stack.borrow().as_ref() {
@@ -93,17 +130,76 @@ impl Shared {
         }
     }
 
+    // --- theme ---------------------------------------------------------------
+
     /// Theme choice.
-    pub fn theme(&self) -> &str {
-        &self.theme
+    pub fn theme(&self) -> String {
+        self.theme.borrow().clone()
     }
 
     /// Human label for the theme choice (settings rows, about text).
     pub fn theme_label(&self) -> &'static str {
-        match self.theme.as_str() {
+        Self::theme_label_of(&self.theme.borrow())
+    }
+
+    /// Human label for a theme choice.
+    fn theme_label_of(theme: &str) -> &'static str {
+        match theme {
             "light" => "Light",
             "dark" => "Dark",
             _ => "Auto (system)",
+        }
+    }
+
+    /// Choose the theme: applies it at once and retitles the header.
+    pub fn set_theme(&self, theme: &str) {
+        *self.theme.borrow_mut() = theme.to_string();
+        let style_manager = adw::StyleManager::default();
+        match theme {
+            "light" => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
+            "dark" => style_manager.set_color_scheme(adw::ColorScheme::PreferDark),
+            _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
+        }
+        if let Some(label) = self.theme_label.borrow().as_ref() {
+            label.set_text(Self::theme_label_of(theme));
+        }
+        self.toast(&format!("Theme: {}", Self::theme_label_of(theme)));
+    }
+
+    // --- daemon badge --------------------------------------------------------
+
+    /// Record a daemon response (every poll and every action reports here).
+    fn note_daemon(&self, response: &Value) {
+        let ok = response.get("ok") == Some(&Value::Bool(true));
+        self.daemon_running.set(ok);
+        if response.get("listen_port").is_some() {
+            *self.last_status.borrow_mut() = Some(response.clone());
+        }
+        self.paint_daemon_label();
+    }
+
+    /// Paint the badge from the last known state.
+    fn paint_daemon_label(&self) {
+        if let Some(label) = self.daemon_label.borrow().as_ref() {
+            let running = self.daemon_running.get();
+            label.set_text(if running { "●  Running" } else { "●  Stopped" });
+            label.remove_css_class("pill-on");
+            label.remove_css_class("pill-off");
+            label.add_css_class(if running { "pill-on" } else { "pill-off" });
+        }
+    }
+
+    /// Detail line for the badge's toast.
+    pub fn daemon_details(&self) -> String {
+        match self.last_status.borrow().as_ref() {
+            Some(status) => format!(
+                "zkd {} · protocol {} · port {} · session {}",
+                status["version"].as_str().unwrap_or("?"),
+                status["protocol"].as_u64().unwrap_or(0),
+                status["listen_port"].as_u64().unwrap_or(0),
+                status["session"].as_str().unwrap_or("?"),
+            ),
+            None => "zkd is not running — start it with: systemctl --user start zypherknotd".into(),
         }
     }
 
@@ -115,6 +211,7 @@ impl Shared {
                 let source = slot.source;
                 let target = slot.target.clone();
                 fetch(request_for(source), move |response| {
+                    shared().note_daemon(&response);
                     crate::pages::render(&page_name, source, &target, &response);
                 });
             }
@@ -158,14 +255,37 @@ impl Shared {
         });
     }
 
-    /// Start an offer (pairing): the daemon answers with the code.
+    /// Start a pairing offer: the daemon answers with the code + QR payload,
+    /// and the Devices page renders the QR card from it.
     pub fn offer(&self) {
         fetch(json!({"cmd": "offer"}), |response| {
+            let me = shared();
+            me.note_daemon(&response);
             if response.get("ok") == Some(&Value::Bool(true)) {
                 let code = response["code"].as_str().unwrap_or("?");
-                shared().toast(&format!("Pairing code {code} — enter it on the phone"));
+                me.toast(&format!("Pairing code {code} — scan it with the phone app"));
+                if let Some(build) = me.pair_card.borrow().as_ref().cloned() {
+                    build(&response);
+                }
             } else {
-                shared().toast("Could not start pairing");
+                me.toast("Could not start pairing");
+            }
+        });
+    }
+
+    /// Offer a pairing link and put it on the host clipboard (the "link"
+    /// header button): the same URI the QR encodes, for people who would
+    /// rather paste than scan.
+    pub fn copy_pairing_link(&self) {
+        fetch(json!({"cmd": "offer"}), |response| {
+            let me = shared();
+            me.note_daemon(&response);
+            match response["uri"].as_str() {
+                Some(uri) if response.get("ok") == Some(&Value::Bool(true)) => {
+                    me.act(json!({"cmd": "clip", "action": "set", "text": uri}));
+                    me.toast("Pairing link copied to this PC's clipboard");
+                }
+                _ => me.toast("Could not mint a pairing link"),
             }
         });
     }
@@ -208,6 +328,29 @@ impl Shared {
     /// Post a desktop notification through zkd.
     pub fn notify(&self, title: &str, body: &str) {
         self.act(json!({"cmd": "notify", "title": title, "body": body}));
+    }
+
+    /// What this PC can do (the keyboard icon's toast).
+    pub fn show_capabilities(&self) {
+        fetch(json!({"cmd": "caps"}), |response| {
+            let me = shared();
+            me.note_daemon(&response);
+            if response.get("ok") != Some(&Value::Bool(true)) {
+                me.toast("zkd is not running — cannot read capabilities");
+                return;
+            }
+            let platform = response["platform"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let session = response["session"].as_str().unwrap_or("?");
+            me.toast(&format!("{session} · {platform}"));
+        });
     }
 
     /// One daemon call, then refresh the pages.
@@ -290,5 +433,12 @@ mod tests {
     #[test]
     fn unknown_source_degrades_to_status() {
         assert_eq!(request_for("nonsense")["cmd"], "status");
+    }
+
+    #[test]
+    fn theme_labels_read_like_settings() {
+        assert_eq!(Shared::theme_label_of("light"), "Light");
+        assert_eq!(Shared::theme_label_of("dark"), "Dark");
+        assert_eq!(Shared::theme_label_of("auto"), "Auto (system)");
     }
 }

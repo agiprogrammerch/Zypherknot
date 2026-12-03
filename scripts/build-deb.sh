@@ -3,10 +3,12 @@
 #
 # Usage:  scripts/build-deb.sh
 # Output: dist/zypherknot_<version>_amd64.deb
+# A git tag (v1.0.1) publishes both the .deb and the APKs: see
+# .github/workflows/release.yml
 #
 # Environment overrides:
 #   PROTOC            path to protoc (prost codegen; apt: protobuf-compiler)
-#   ZKD_DEB_VERSION   package version (default: 0.1.0)
+#   ZKD_DEB_VERSION   package version (default: 1.0.1)
 #   ZKD_DEB_EMAIL     maintainer email (default: git config user.email)
 #
 # Signing keys never enter this script or the repo (see packaging/README.md).
@@ -15,7 +17,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="zypherknot"
-VERSION="${ZKD_DEB_VERSION:-0.1.0}"
+VERSION="${ZKD_DEB_VERSION:-1.0.1}"
 ARCH="amd64"
 EMAIL="${ZKD_DEB_EMAIL:-$(git -C "$ROOT" config user.email 2>/dev/null || echo "maintainer@zypherknot.local")}"
 DIST="$ROOT/dist"

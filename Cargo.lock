@@ -1154,6 +1154,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1934,7 +1940,7 @@ checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zk-core"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "prost",
  "prost-build",
@@ -1951,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "zkd"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "futures-util",
  "prost",
@@ -2012,12 +2018,13 @@ dependencies = [
 
 [[package]]
 name = "zypherknot-ui"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "gio",
  "glib",
  "gtk4",
  "libadwaita",
+ "qrcode",
  "serde_json",
  "zk-core",
 ]

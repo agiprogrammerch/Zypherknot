@@ -35,6 +35,12 @@ pub fn page(shared: &Rc<Shared>) -> super::Page {
     let pending_target = slot_box();
     let status_target = slot_box();
     let battery_target = slot_box();
+    // The pairing card (QR) lives in the fixed area: it appears when an offer
+    // is minted and stays until the next one replaces it, so the phone has
+    // time to scan it.
+    let pair_target = slot_box();
+    // Pairing first: a minted QR must be visible without scrolling.
+    page.fixed.append(&pair_target);
     page.fixed.append(&pending_target);
     page.fixed.append(&status_target);
     page.fixed.append(&battery_target);
@@ -50,7 +56,79 @@ pub fn page(shared: &Rc<Shared>) -> super::Page {
         source: "battery",
         target: battery_target,
     });
+    {
+        let pair_target = pair_target.clone();
+        shared.set_pair_card(move |response| fill_pair_card(&pair_target, response));
+    }
     page
+}
+
+/// Render a fresh pairing offer: the QR the phone scans, the code to compare,
+/// and the URI as text for anyone who would rather paste it.
+fn fill_pair_card(container: &gtk::Box, response: &Value) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    if response.get("ok") != Some(&Value::Bool(true)) {
+        return;
+    }
+    let uri = response["uri"].as_str().unwrap_or("");
+    if uri.is_empty() {
+        return;
+    }
+
+    let expires = response["expires_in_s"].as_u64().unwrap_or(0);
+    let card_box = card(
+        Some("Scan to pair"),
+        Some(&format!(
+            "Valid for {expires}s — scan it with the Zypherknot app on your phone."
+        )),
+    );
+
+    if let Some(image) = crate::qr::render(uri, 8, 2) {
+        let picture = image.picture();
+        picture.set_halign(gtk::Align::Center);
+        picture.add_css_class("qr-frame");
+        card_box.append(&picture);
+    } else {
+        // A QR the URI cannot fit would be a daemon bug; show the link anyway.
+        card_box.append(&gtk::Label::new(Some(uri)));
+    }
+
+    let code = gtk::Label::new(Some(response["code"].as_str().unwrap_or("?")));
+    code.add_css_class("pair-code");
+    code.set_halign(gtk::Align::Center);
+    card_box.append(&code);
+
+    let link = gtk::Label::new(Some(uri));
+    link.set_selectable(true);
+    link.set_wrap(true);
+    link.set_halign(gtk::Align::Center);
+    link.add_css_class("pair-uri");
+    card_box.append(&link);
+
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.set_halign(gtk::Align::Center);
+    let again = gtk::Button::with_label("New code");
+    again.add_css_class("smart-button");
+    {
+        let shared = shared_in_callback();
+        again.connect_clicked(move |_| shared.offer());
+    }
+    let done = gtk::Button::with_label("Done");
+    done.add_css_class("smart-button");
+    {
+        let container = container.clone();
+        done.connect_clicked(move |_| {
+            while let Some(child) = container.first_child() {
+                container.remove(&child);
+            }
+        });
+    }
+    actions.append(&again);
+    actions.append(&done);
+    card_box.append(&actions);
+    container.append(&card_box);
 }
 
 /// Render the `status` response (this PC + paired devices).

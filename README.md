@@ -47,16 +47,30 @@ binary with `PROTOC=/path/to/bin/protoc cargo build`.
 cargo build                     # workspace: zk-core, zkd, zypherknot-ui
 cargo test                      # unit tests (bounded types, cap bits, daemon e2e)
 cargo run -p zkd                # host daemon: mDNS announce + TLS listener + pairing
-cargo run -p zypherknot version # CLI (talks to zkd over the local UDS)
 ```
 
-Local `.deb` (packages `zkd` + `zypherknot` + systemd unit + polkit rules):
+Local `.deb` (packages `zkd` + the GNOME client + systemd unit + polkit rules):
 
 ```sh
-scripts/build-deb.sh            # -> dist/zypherknot_0.1.0_amd64.deb
-sudo dpkg -i dist/zypherknot_0.1.0_amd64.deb
+scripts/build-deb.sh            # -> dist/zypherknot_1.0.1_amd64.deb
+sudo dpkg -i dist/zypherknot_1.0.1_amd64.deb
 systemctl --user enable --now zypherknotd
 ```
+
+## Releases
+
+Tag a commit and push the tag; GitHub Actions builds both artifacts and
+publishes the release (`.github/workflows/release.yml`):
+
+```sh
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+- `zypherknot_<version>_amd64.deb` — daemon + GNOME client (GTK4/libadwaita)
+- APKs — debug, plus release (unsigned until signing secrets are added)
+
+The design language both clients share is pinned in `docs/DESIGN.md`; pairing
+is QR-first (the host shows the QR, the phone app scans it).
 
 Linux UI — the GNOME client (GTK4 + libadwaita, Rust) is the only desktop
 interface; all commands are reachable from it:
@@ -82,16 +96,16 @@ Release profile (used for packaging): `lto = true`, `codegen-units = 1`,
 
 ## Pairing (M0)
 
-```sh
-systemctl --user start zypherknotd     # or: zkd
-zypherknot pair                        # prints the pairing URI + 6-digit code
-# open zypherknot://pair?... on the phone (scan QR / paste link)
-zypherknot status                      # daemon, session, paired devices
-zypherknot pending                     # pairings awaiting your approval
-zypherknot approve <fingerprint>       # approve after comparing code + authenticator
-zypherknot devices                     # list paired devices
-zypherknot revoke <fingerprint>        # durable revocation
-```
+1. `systemctl --user start zypherknotd` (or run `zkd` directly).
+2. Open the GNOME client → **Devices** → **Pair a new device**. A QR and a
+   6-digit code appear, valid for 120 seconds.
+3. On the phone, open the Zypherknot app → **Devices** → **Scan QR**, or paste
+   the `zypherknot://pair?...` link.
+4. Compare the code and the words on both sides, then approve in the client.
+
+The Android app accepts the link from any scanner (the `zypherknot://pair`
+scheme is registered in its manifest), so nothing depends on a specific
+scanner being installed.
 
 The QR code doubles as the out-of-band check: a client presenting the matching
 6-digit code pairs automatically; without it, the code + short authentication

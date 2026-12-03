@@ -74,6 +74,37 @@ explanation rather than pretending to work.
 
 `crates/daemon/src/services/localapi.rs` documents the full list.
 
+## Header controls (Linux)
+
+The header carries six icon buttons and a daemon badge, in the reference's
+order — and every one of them is a real action, not decoration:
+
+| Icon | Meaning | What it does |
+|---|---|---|
+| ⟳ | Refresh | re-reads every page |
+| ⌨ | Capabilities | toasts this session + the platform's caps (`caps`) |
+| 🖥 | Second screen | adds/removes the virtual display (`vdisplay`) |
+| 📱 | Devices | switches to the Devices page |
+| 🔗 | Pairing link | mints an offer and copies the URI to the host clipboard |
+| ⚙ | Settings | theme popover (auto / light / dark), applied live |
+| ● Running | Daemon badge | green while `zkd` answers, grey when it does not; click for version · protocol · port · session |
+
+## QR pairing
+
+`zkd` mints the pairing URI (`{"cmd":"offer"}` → `code`, `uri`, `expires_in_s`)
+and the GNOME client draws it as a QR:
+
+- `crates/ui/src/qr.rs` renders it with the pure-Rust `qrcode` encoder into an
+  RGBA buffer, shown as a `gdk::MemoryTexture` — no system QR library, no extra
+  shared object in the package.
+- The Android app registers `zypherknot://pair?...` (see
+  `AndroidManifest.xml`), so any scanner can hand the URI over; its own
+  **Scan QR** button launches one (`com.google.zxing.client.android.SCAN`,
+  with advice when none is installed).
+- Verified optically: the rendered QR decodes back to the exact URI
+  (`ZK_QR_DUMP=/tmp/pair.bmp cargo test -p zypherknot-ui qr::`, then any QR
+  decoder; OpenCV's `QRCodeDetector` confirms it).
+
 ## Memory posture
 
 The UI is one process with one 2-second timer and background socket calls

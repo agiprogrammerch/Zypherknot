@@ -31,10 +31,11 @@ import app.zypherknot.ui.ZkTextField
 fun DevicesPage(
     device: LocalDevice,
     link: HostLink,
-    uri: String,
-    onUriChange: (String) -> Unit,
+    pairUri: String,
     pairResult: String?,
-    onPair: () -> Unit,
+    onPairUriChange: (String) -> Unit,
+    onValidatePairing: () -> Unit,
+    onScanQr: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
 ) {
@@ -57,16 +58,21 @@ fun DevicesPage(
 
         ZkCard(title = "Pair with host") {
             ZkMuted(
-                "Scan the pairing QR shown by the host, or paste the " +
+                "Scan the pairing QR the host shows, or paste the " +
                     "zypherknot://pair?... link directly.",
             )
+            ZkPrimaryButton(text = "Scan QR", onClick = onScanQr)
             ZkTextField(
-                value = uri,
-                onValueChange = onUriChange,
+                value = pairUri,
+                onValueChange = onPairUriChange,
                 placeholder = "zypherknot://pair?...",
                 modifier = Modifier.fillMaxWidth(),
             )
-            ZkPrimaryButton(text = "Validate link", onClick = onPair, enabled = uri.isNotBlank())
+            ZkPrimaryButton(
+                text = "Validate link",
+                onClick = onValidatePairing,
+                enabled = pairUri.isNotBlank(),
+            )
             if (pairResult != null) {
                 ZkMuted(pairResult)
             }

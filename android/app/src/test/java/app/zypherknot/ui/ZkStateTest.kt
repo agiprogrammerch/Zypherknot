@@ -63,9 +63,11 @@ class ZkStateTest {
     @Test
     fun pagesResolveByNameAndRobustly() {
         assertEquals(ZkPage.Media, ZkPage.named("media"))
-        assertEquals(ZkPage.Devices, ZkPage.named("Media"))
+        // A link a person typed (or a URL) may arrive capitalised: match it.
+        assertEquals(ZkPage.Media, ZkPage.named("Media"))
         assertEquals(ZkPage.Devices, ZkPage.named("nonsense"))
         assertEquals(ZkPage.Devices, ZkPage.named(null))
+        assertEquals(ZkPage.Devices, ZkPage.named(" devices "))
         assertEquals(5, ZkPage.entries.size)
     }
 }

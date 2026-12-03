@@ -14,6 +14,7 @@
 
 mod app;
 mod pages;
+mod qr;
 mod state;
 mod style;
 
@@ -36,7 +37,7 @@ fn main() {
 
         // Theme follows the saved choice (adw handles dark/light switching).
         let style_manager = adw::StyleManager::default();
-        match shared.theme() {
+        match shared.theme().as_str() {
             "light" => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
             "dark" => style_manager.set_color_scheme(adw::ColorScheme::PreferDark),
             _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
@@ -77,18 +78,78 @@ fn build_window(app: &adw::Application, shared: &Rc<app::Shared>) -> adw::Applic
     title.add_css_class("heading");
     header.set_title_widget(Some(&title));
 
-    // Current theme, dim, next to the menu (no hidden state).
-    let theme_label = gtk::Label::new(Some(shared.theme_label()));
-    theme_label.add_css_class("dim-label");
-    theme_label.set_margin_end(8);
-    header.pack_end(&theme_label);
-
-    let refresh_button = gtk::Button::from_icon_name("view-refresh-symbolic");
+    // Header actions, in the reference's order: refresh, keyboard, screen,
+    // phone, link, settings — every one of them a real daemon call or a real
+    // page switch, so no icon is decorative.
+    let refresh_button = header_icon("view-refresh-symbolic", "Re-read every page");
     {
         let shared = shared.clone();
         refresh_button.connect_clicked(move |_| shared.refresh());
     }
     header.pack_end(&refresh_button);
+
+    let keyboard_button = header_icon("input-keyboard-symbolic", "What this PC can do");
+    {
+        let shared = shared.clone();
+        keyboard_button.connect_clicked(move |_| shared.show_capabilities());
+    }
+    header.pack_end(&keyboard_button);
+
+    let screen_button = header_icon("video-display-symbolic", "Second screen: add or remove");
+    {
+        let shared = shared.clone();
+        let screen_on = std::rc::Rc::new(std::cell::Cell::new(false));
+        screen_button.connect_clicked(move |_| {
+            let on = !screen_on.get();
+            screen_on.set(on);
+            shared.vdisplay(if on { "create" } else { "destroy" });
+            shared.toast(if on {
+                "Second screen added — drag a window onto it"
+            } else {
+                "Second screen removed"
+            });
+        });
+    }
+    header.pack_end(&screen_button);
+
+    let devices_button = header_icon("phone-symbolic", "Devices");
+    {
+        let shared = shared.clone();
+        devices_button.connect_clicked(move |_| shared.show_page("devices"));
+    }
+    header.pack_end(&devices_button);
+
+    let link_button = header_icon("insert-link-symbolic", "Copy the pairing link");
+    {
+        let shared = shared.clone();
+        link_button.connect_clicked(move |_| shared.copy_pairing_link());
+    }
+    header.pack_end(&link_button);
+
+    // Settings: the theme choice, applied live.
+    let settings_button = header_menu_icon("preferences-system-symbolic", "Settings");
+    settings_button.set_popover(Some(&theme_popover(shared)));
+    header.pack_end(&settings_button);
+
+    // Current theme, dim, next to the badge (no hidden state).
+    let theme_label = gtk::Label::new(Some(shared.theme_label()));
+    theme_label.add_css_class("dim-label");
+    theme_label.set_margin_end(6);
+    header.pack_end(&theme_label);
+    shared.set_theme_label(&theme_label);
+
+    // Daemon badge: green while zkd answers, grey when it does not.
+    let daemon_text = gtk::Label::new(Some("●  Stopped"));
+    let daemon_button = gtk::Button::new();
+    daemon_button.set_child(Some(&daemon_text));
+    daemon_button.add_css_class("pill-button");
+    daemon_button.set_tooltip_text(Some("Daemon status — click for details"));
+    {
+        let shared = shared.clone();
+        daemon_button.connect_clicked(move |_| shared.toast(&shared.daemon_details()));
+    }
+    header.pack_end(&daemon_button);
+    shared.set_daemon_label(&daemon_text);
 
     let menu = gio::Menu::new();
     menu.append(Some("About Zypherknot"), Some("app.about"));
@@ -129,13 +190,17 @@ fn build_window(app: &adw::Application, shared: &Rc<app::Shared>) -> adw::Applic
 
     let (sidebar, rail) = sidebar_rail(&stack);
 
-    // Deep link / test hook: ZYPHERKNOT_PAGE=media opens on that page.
-    if let Ok(page) = std::env::var("ZYPHERKNOT_PAGE") {
-        if let Some(index) = pages::NAV_NAMES.iter().position(|name| *name == page) {
-            stack.set_visible_child_name(&page);
-            if let Some(row) = rail.row_at_index(index as i32) {
-                rail.select_row(Some(&row));
-            }
+    // Start page / kiosk hook: ZYPHERKNOT_UI_START=<page|pair>. "pair" opens on
+    // the pairing card and mints the QR right away (first run, kiosks, and
+    // automated checks all want the same thing).
+    let start = std::env::var("ZYPHERKNOT_UI_START").unwrap_or_default();
+    if start == "pair" {
+        stack.set_visible_child_name("devices");
+        shared.offer();
+    } else if let Some(index) = pages::NAV_NAMES.iter().position(|name| *name == start) {
+        stack.set_visible_child_name(&start);
+        if let Some(row) = rail.row_at_index(index as i32) {
+            rail.select_row(Some(&row));
         }
     }
 
@@ -155,6 +220,72 @@ fn build_window(app: &adw::Application, shared: &Rc<app::Shared>) -> adw::Applic
 
     shared.set_window(window.upcast_ref::<gtk::Window>());
     window
+}
+
+/// A flat header icon button that opens a popover (settings).
+fn header_menu_icon(icon: &str, tooltip: &str) -> gtk::MenuButton {
+    let button = gtk::MenuButton::new();
+    button.set_icon_name(icon);
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some(tooltip));
+    button
+}
+
+/// A flat header icon button (no label, tooltip explains it).
+fn header_icon(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some(tooltip));
+    button
+}
+
+/// Settings popover: the theme choice (auto / light / dark), applied live.
+fn theme_popover(shared: &std::rc::Rc<app::Shared>) -> gtk::Popover {
+    let popover = gtk::Popover::new();
+    let popover_handle = popover.clone();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    body.set_margin_start(10);
+    body.set_margin_end(10);
+    body.set_margin_top(10);
+    body.set_margin_bottom(10);
+
+    let heading = gtk::Label::new(Some("Theme"));
+    heading.add_css_class("card-title");
+    heading.set_halign(gtk::Align::Start);
+    heading.set_margin_bottom(6);
+    body.append(&heading);
+
+    let current = shared.theme();
+    for (label, mode) in [
+        ("Auto (system)", "auto"),
+        ("Light", "light"),
+        ("Dark", "dark"),
+    ] {
+        let chosen = gtk::Button::with_label(&format!(
+            "{} {}",
+            if current == mode { "●" } else { "○" },
+            label
+        ));
+        chosen.add_css_class("smart-button");
+        chosen.set_halign(gtk::Align::Fill);
+        {
+            let shared = shared.clone();
+            let mode = mode.to_string();
+            let popover = popover_handle.clone();
+            chosen.connect_clicked(move |_| {
+                shared.set_theme(&mode);
+                popover.popdown();
+            });
+        }
+        body.append(&chosen);
+    }
+
+    let note = gtk::Label::new(Some("Follows the system until you choose."));
+    note.add_css_class("dim-label");
+    note.set_halign(gtk::Align::Start);
+    body.append(&note);
+    popover.set_child(Some(&body));
+    popover
 }
 
 /// The left rail: brand, the five pages, and the theme footer.

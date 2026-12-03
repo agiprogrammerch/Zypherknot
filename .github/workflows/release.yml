@@ -1,0 +1,171 @@
+name: release
+
+# Publish a tagged release: the .deb (Linux) and the APKs (Android).
+#
+# Trigger:  git tag v1.0.1 && git push origin v1.0.1
+# Output:   a GitHub release carrying zypherknot_<version>_amd64.deb,
+#           the debug APK and the release APK (unsigned — signing secrets are
+#           never checked in; see .gitignore).
+#
+# Everything is built here, from this repo, on the runner. Nothing is pushed
+# anywhere but the release of this repository.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.0.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    name: .deb for amd64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A tag push publishes the tag; a manual run needs the tag typed in.
+      - name: Resolve the release tag
+        id: release
+        run: |
+          tag="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          fi
+          version="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          # The GNOME UI needs the GTK4 dev packages; the daemon does not.
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler libgtk-4-dev libadwaita-1-dev libgraphene-1.0-dev
+
+      - name: Build the package
+        env:
+          ZKD_DEB_EMAIL: agiprogrammer@protonmail.com
+        run: |
+          version="${{ steps.release.outputs.version }}"
+          ZKD_DEB_VERSION="$version" bash scripts/build-deb.sh | tail -20
+          echo "ZK_DEB=$PWD/dist/zypherknot_${version}_amd64.deb" >> "$GITHUB_ENV"
+
+      - name: Verify the package
+        run: |
+          dpkg-deb --info "$ZK_DEB" | sed -n '1,12p'
+          dpkg-deb --contents "$ZK_DEB" | grep -E 'usr/bin/(zkd|zypherknot-ui)'
+          test -s "$ZK_DEB"
+
+      - name: Upload the .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: zypherknot-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  apk:
+    name: APKs for Android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # lintDebug is the API-24 safety net (its NewApi check fails the build
+      # when code calls an API above minSdk without a Build.VERSION guard);
+      # test runs the pure-state unit tests that pin the UI model.
+      - name: Build APKs, lint, and run unit tests
+        run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test
+
+      - name: Upload the debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zypherknot-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload the release APK (unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: zypherknot-release-unsigned-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [deb, apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Resolve the release tag
+        id: release
+        run: |
+          tag="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Write the release notes
+        run: |
+          tag="$TAG"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Local-first, LAN-only cross-device linking for Linux + Android 7.0+.
+
+          ## Contents
+          - zypherknot_${tag#v}_amd64.deb - Linux host daemon + GNOME client (GTK4/libadwaita)
+          - APKs - debug, plus release (unsigned: add a signing config in CI secrets to sign)
+
+          ## Install
+          sudo apt install ./zypherknot_${tag#v}_amd64.deb
+          systemctl --user enable --now zypherknotd
+
+          Pairing is QR-first: the GNOME client shows the QR, the Android app
+          scans it (zypherknot://pair, see docs/DESIGN.md).
+
+          Developer: Arush Shakya
+          NOTES
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          tag="$TAG"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/* --clobber
+          else
+            gh release create "$tag" artifacts/* \
+              --title "Zypherknot $tag" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: List what was published
+        run: gh release view "$TAG" --json assets --jq '.assets[].name'
