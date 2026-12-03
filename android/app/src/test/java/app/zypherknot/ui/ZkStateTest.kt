@@ -70,6 +70,26 @@ class ZkStateTest {
     }
 
     @Test
+    fun connectedMeansTheWholeUiAgrees() {
+        // The bug this pins: a link whose state is CONNECTED but whose
+        // `connected` flag was never set leaves the badge offline, the status
+        // reading "No host connected", and every feature button disabled.
+        val broken = HostLink(host = "192.168.31.201", state = LinkState.CONNECTED)
+        assertEquals("offline", broken.badge)
+        assertEquals("No host connected", broken.statusLabel)
+
+        val fixed = HostLink(
+            connected = true,
+            host = "192.168.31.201",
+            state = LinkState.CONNECTED,
+            detail = "paired · samsung SM-A705GM",
+        )
+        assertEquals("online", fixed.badge)
+        assertEquals("Connected to 192.168.31.201", fixed.statusLabel)
+        assertFalse(fixed.busy)
+    }
+
+    @Test
     fun anUnreachableHostExplainsWhatToCheck() {
         val link = HostLink(
             host = "192.168.31.237",

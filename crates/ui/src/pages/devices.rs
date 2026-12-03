@@ -274,7 +274,7 @@ pub fn status(target: &gtk::Box, response: &Value) {
             let send = gtk::Button::with_label("Send file");
             {
                 let shared = shared_in_callback();
-                let fingerprint = device.fingerprint.clone();
+                let fingerprint = device.full_fingerprint.clone();
                 send.connect_clicked(move |_| shared.send_file(&fingerprint));
             }
             buttons.push(send);
@@ -283,7 +283,7 @@ pub fn status(target: &gtk::Box, response: &Value) {
             let revoke = gtk::Button::with_label("Revoke");
             {
                 let shared = shared_in_callback();
-                let fingerprint = device.fingerprint.clone();
+                let fingerprint = device.full_fingerprint.clone();
                 revoke.connect_clicked(move |_| shared.revoke(&fingerprint));
             }
             buttons.push(revoke);

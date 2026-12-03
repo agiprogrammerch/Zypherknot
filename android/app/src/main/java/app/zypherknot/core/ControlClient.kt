@@ -104,6 +104,7 @@ class ControlClient(
                     is Incoming.Paired -> {
                         post(
                             HostLink(
+                                connected = true,
                                 host = link.host,
                                 state = LinkState.CONNECTED,
                                 detail = "paired · ${deviceLabel}",

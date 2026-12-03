@@ -10,8 +10,12 @@ use serde_json::Value;
 pub struct DeviceRow {
     /// Display name.
     pub name: String,
-    /// Shortened fingerprint.
+    /// Shortened fingerprint — for showing only.
     pub fingerprint: String,
+    /// Full fingerprint hex: what the daemon's `revoke`/`send` commands take.
+    /// The shortened form is *not* a device address, so sending it just makes
+    /// the daemon answer "no such device".
+    pub full_fingerprint: String,
     /// Whether the device is revoked.
     pub revoked: bool,
     /// Whether it is currently connected.
@@ -127,6 +131,7 @@ pub fn device_rows(status: &Value) -> Vec<DeviceRow> {
                     DeviceRow {
                         name: d["name"].as_str().unwrap_or("?").to_string(),
                         fingerprint: short_fingerprint(&fingerprint),
+                        full_fingerprint: fingerprint.clone(),
                         revoked: d["revoked"].as_bool().unwrap_or(false),
                         connected: connected.contains(&fingerprint),
                     }
@@ -297,6 +302,21 @@ mod tests {
         let rows = device_rows(&status);
         assert!(rows[0].connected && !rows[0].revoked);
         assert!(rows[1].revoked && !rows[1].connected);
+    }
+
+    #[test]
+    fn device_rows_keep_the_full_fingerprint_for_the_daemon() {
+        // Revoke and send-file address a device by its full fingerprint; the
+        // shortened one is a label, and passing it makes the daemon answer
+        // "no such device".
+        let fp = "ab".repeat(32);
+        let status = json!({
+            "connected_devices": [],
+            "paired_devices": [{"name": "Pixel", "revoked": false, "fingerprint": fp}],
+        });
+        let rows = device_rows(&status);
+        assert_eq!(rows[0].full_fingerprint, fp, "the daemon address is the full hex");
+        assert_ne!(rows[0].fingerprint, fp, "the label is shortened");
     }
 
     #[test]

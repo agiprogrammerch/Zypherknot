@@ -134,6 +134,16 @@ async fn handle_peer(
             reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
             continue;
         }
+        // A pairing revoked while this session was open ends the session now,
+        // not when the phone happens to reconnect: the store is the authority
+        // on who may talk to this host.
+        if let Some(paired) = session.paired_fingerprint.as_ref() {
+            let still_paired = state.connections.find(paired).is_some();
+            if !still_paired {
+                reply_error(&out_tx, env.msg_id, 3, "pairing revoked").await?;
+                break Ok(());
+            }
+        }
         match payload {
             Payload::PairRequest(request) => {
                 handle_pair_request(&out_tx, env.msg_id, request, state, &mut session, &mut guard)

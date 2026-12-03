@@ -196,9 +196,21 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
         "revoke" => {
             let fp = request.get("fp").and_then(Value::as_str).unwrap_or("");
             let mut pairing = state.pairing.lock().await;
-            match pairing.store_revoke(fp) {
-                Ok(true) => json!({"ok": true, "revoked": fp}),
-                Ok(false) => json!({"ok": false, "error": "no such device"}),
+            let outcome = pairing.store_revoke(fp);
+            // A revoked device must lose its live session too: revoking only
+            // in the store leaves the phone connected (and the dashboard
+            // showing it as connected) until it happens to disconnect.
+            let dropped = state.connections.unregister(fp);
+            match outcome {
+                Ok(true) => json!({"ok": true, "revoked": fp, "disconnected": dropped}),
+                Ok(false) => {
+                    if dropped {
+                        json!({"ok": true, "revoked": fp, "disconnected": true,
+                               "note": "not in the pairing store, but the live session was dropped"})
+                    } else {
+                        json!({"ok": false, "error": "no such device"})
+                    }
+                }
                 Err(e) => json!({"ok": false, "error": e.to_string()}),
             }
         }
