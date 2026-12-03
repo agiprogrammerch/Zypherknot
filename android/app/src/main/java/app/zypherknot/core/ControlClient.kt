@@ -170,7 +170,15 @@ class ControlClient(
 
     private fun fail(reason: String) {
         Log.w(TAG, "connection failed: $reason")
-        post(HostLink(state = LinkState.FAILED, detail = reason))
+        // A TCP timeout here means the packet never got an answer: the PC is
+        // asleep, on another network, or its address changed (a PC with two
+        // networks answers on only one of them).
+        val detail = if (reason.contains("timed out") || reason.contains("connect")) {
+            "$reason — the PC did not answer"
+        } else {
+            reason
+        }
+        post(HostLink(state = LinkState.FAILED, detail = detail))
     }
 
     // --- TLS + pinning -------------------------------------------------------

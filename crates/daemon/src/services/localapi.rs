@@ -104,6 +104,9 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 "ok": true,
                 "code": offer.code,
                 "uri": offer.uri,
+                // Same link for every other LAN address (two Wi-Fi adapters
+                // = two networks, and the phone is on only one of them).
+                "uris": once(&offer.uri, offer.alternatives.clone()),
                 "expires_in_s": 120,
             })
         }
@@ -730,6 +733,17 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
         }
         other => json!({"ok": false, "error": format!("unknown command '{other}'")}),
     }
+}
+
+/// Primary link first, then the alternatives, without duplicates.
+fn once(primary: &str, alternatives: Vec<String>) -> Vec<String> {
+    let mut all = vec![primary.to_string()];
+    for uri in alternatives {
+        if !all.contains(&uri) {
+            all.push(uri);
+        }
+    }
+    all
 }
 
 /// Envelope announcing a clipboard revision to connected devices.

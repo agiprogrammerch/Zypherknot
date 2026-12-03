@@ -96,6 +96,15 @@ data class HostLink(
     /** Follow-up line: the SAS when paired, otherwise whatever the wire said. */
     val followUp: String
         get() = if (connected && sas != null) "SAS $sas — compare it with the PC" else detail
+
+    /** What to check when the wire never answered, in plain words. */
+    fun unreachableHint(): String = buildString {
+        append("Could not reach $host. Check: ")
+        append("the PC is awake and the Zypherknot app shows a pairing code; ")
+        append("the phone is on the same Wi-Fi; ")
+        append("and that the PC's address is still ${host ?: "the one in the link"} — ")
+        append("a PC with two networks (Wi-Fi + Ethernet) is reachable on only one of them.")
+    }
 }
 
 /** Human byte count ("1.4 MB"), matching crates/ui/src/state.rs. */

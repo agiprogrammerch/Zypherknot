@@ -85,14 +85,86 @@ fn fill_pair_card(container: &gtk::Box, response: &Value) {
         )),
     );
 
-    if let Some(image) = crate::qr::render(uri, 8, 2) {
-        let picture = image.picture();
+    // The daemon offers one link per LAN address: a host with two Wi-Fi
+    // adapters (or Wi-Fi plus Ethernet) has one address per network, and the
+    // phone is on exactly one of them.
+    let uris: Vec<String> = response["uris"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_else(|| vec![uri.to_string()]);
+    let uris = if uris.is_empty() {
+        vec![uri.to_string()]
+    } else {
+        uris
+    };
+
+    let primary = qr_for(&uris[0], 6);
+    if let Some(picture) = primary {
         picture.set_halign(gtk::Align::Center);
         picture.add_css_class("qr-frame");
         card_box.append(&picture);
     } else {
         // A QR the URI cannot fit would be a daemon bug; show the link anyway.
-        card_box.append(&gtk::Label::new(Some(uri)));
+        card_box.append(&gtk::Label::new(Some(&uris[0])));
+    }
+
+    if let Some(host) = uri_host(&uris[0]) {
+        let where_to = gtk::Label::new(Some(&format!("Connect to {host}")));
+        where_to.add_css_class("dim-label");
+        where_to.set_halign(gtk::Align::Center);
+        card_box.append(&where_to);
+    }
+
+    // Every other network gets its own QR, behind an expander so the pairing
+    // card still fits on screen: a phone on a different network than the
+    // default route opens this and scans the one that matches.
+    let others: Vec<String> = uris.iter().skip(1).cloned().collect();
+    if !others.is_empty() {
+        let alternates = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        for other in &others {
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            if let Some(picture) = qr_for(other, 4) {
+                picture.add_css_class("qr-small");
+                column.append(&picture);
+            }
+            if let Some(host) = uri_host(other) {
+                let label = gtk::Label::new(Some(&host));
+                label.add_css_class("dim-label");
+                label.set_halign(gtk::Align::Center);
+                column.append(&label);
+            }
+            alternates.append(&column);
+        }
+        alternates.set_halign(gtk::Align::Center);
+        alternates.set_visible(false);
+
+        let toggle = gtk::Button::with_label(&format!(
+            "This PC has more than one network — show the other code{}",
+            if others.len() == 1 { "" } else { "s" }
+        ));
+        toggle.add_css_class("smart-button");
+        toggle.set_halign(gtk::Align::Center);
+        {
+            let alternates = alternates.clone();
+            let showing = std::cell::Cell::new(false);
+            toggle.connect_clicked(move |button| {
+                let now = !showing.get();
+                showing.set(now);
+                alternates.set_visible(now);
+                button.set_label(if now {
+                    "Hide the other network's code"
+                } else {
+                    "This PC has more than one network — show the other code"
+                });
+            });
+        }
+        card_box.append(&toggle);
+        card_box.append(&alternates);
     }
 
     let code = gtk::Label::new(Some(response["code"].as_str().unwrap_or("?")));
@@ -100,7 +172,7 @@ fn fill_pair_card(container: &gtk::Box, response: &Value) {
     code.set_halign(gtk::Align::Center);
     card_box.append(&code);
 
-    let link = gtk::Label::new(Some(uri));
+    let link = gtk::Label::new(Some(&uris[0]));
     link.set_selectable(true);
     link.set_wrap(true);
     link.set_halign(gtk::Align::Center);
@@ -258,6 +330,42 @@ pub fn battery(target: &gtk::Box, response: &Value) {
         card_box.append(&info_line(&row.owner, &state::format_battery(row)));
     }
     target.append(&card_box);
+}
+
+/// Render one pairing URI as a QR picture, or `None` if it cannot fit.
+fn qr_for(uri: &str, scale: usize) -> Option<gtk::Picture> {
+    crate::qr::render(uri, scale, 2).map(|image| image.picture())
+}
+
+/// The host a pairing URI points at ("192.168.31.237").
+fn uri_host(uri: &str) -> Option<String> {
+    uri.split("h=")
+        .nth(1)
+        .map(|rest| rest.split('&').next().unwrap_or(rest))
+        .map(percent_decode)
+}
+
+/// Percent-decode a URI query value (addresses arrive encoded).
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len() => {
+                let hex = &value[index + 1..index + 3];
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte);
+                    index += 3;
+                    continue;
+                }
+                out.push(bytes[index]);
+            }
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The shared state the page callbacks act on (installed by [`Shared::new`]).

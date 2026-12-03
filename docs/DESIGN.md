@@ -17,8 +17,10 @@ This file pins that language down; new UI work follows it.
 | Tiles | 18 dp corners, glyph above a short label |
 | Status | green `#10B981` for connected, grey `#9CA3AF` for offline |
 
-Dark mode follows the system on both platforms (Adwaita's `StyleManager` on
-Linux, `isSystemInDarkTheme()` on Android).
+Both clients always run **light**: the canvas gradient and the ink values are
+drawn for it, so a system dark preference would put muted ink on the wrong
+surface. Linux forces `ColorScheme::ForceLight`; Android passes
+`darkTheme = false` into `ZypherknotTheme`.
 
 ## Navigation: the same five destinations, in the same order
 
@@ -116,6 +118,13 @@ and the GNOME client draws it as a QR:
   card: `zxing-android-embedded`, bundled, no Play Services, works from API 24)
   and it also accepts a pasted link or a `zypherknot://pair` deep link, all
   through one path (`MainActivity` owns the pairing state).
+- A host with more than one LAN address (two Wi-Fi adapters, or Wi-Fi plus
+  Ethernet) offers **one link per address** — the daemon enumerates addresses
+  from `/proc/net/route` + `/proc/net/fib_trie`, keeps only private ranges on
+  interfaces that are up (so Docker/LXC/libvirt bridge addresses never leak),
+  and the client shows the primary code plus the other networks behind an
+  expander. That is what fixes the timeout a phone sees when the QR carried
+  the default-route address of the network the phone is not on.
 - Verified optically: the rendered QR decodes back to the exact URI
   (`ZK_QR_DUMP=/tmp/pair.bmp cargo test -p zypherknot-ui qr::`, then any QR
   decoder; OpenCV's `QRCodeDetector` confirms it).

@@ -143,6 +143,12 @@ headerbar, headerbar.deck, .zk-canvas {
   border-radius: 14px;
   background-color: #FFFFFF;
 }
+/* The second network's QR: same code, smaller, white plate to keep it scannable. */
+.qr-small {
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  padding: 4px;
+}
 .pair-code {
   font-size: 26pt;
   font-weight: 800;

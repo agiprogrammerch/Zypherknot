@@ -35,13 +35,11 @@ fn main() {
         let shared = Rc::new(app::Shared::new());
         app::Shared::install(shared.clone());
 
-        // Theme follows the saved choice (adw handles dark/light switching).
+        // The client always runs light: the warm-to-mint canvas and the ink
+        // values in style.rs are drawn for it, so a system dark preference
+        // would leave text on the wrong contrast.
         let style_manager = adw::StyleManager::default();
-        match shared.theme().as_str() {
-            "light" => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
-            "dark" => style_manager.set_color_scheme(adw::ColorScheme::PreferDark),
-            _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
-        }
+        style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
 
         let window = build_window(app, &shared);
 
@@ -66,7 +64,7 @@ fn build_window(app: &adw::Application, shared: &Rc<app::Shared>) -> adw::Applic
         .application(app)
         .title("Zypherknot")
         .default_width(960)
-        .default_height(660)
+        .default_height(880)
         .build();
 
     // Toast overlay wraps everything (feedback for actions).

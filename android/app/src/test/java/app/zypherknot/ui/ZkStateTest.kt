@@ -70,6 +70,19 @@ class ZkStateTest {
     }
 
     @Test
+    fun anUnreachableHostExplainsWhatToCheck() {
+        val link = HostLink(
+            host = "192.168.31.237",
+            state = LinkState.FAILED,
+            detail = "failed connect to /192.168.31.237 (port 47891) after 8000ms",
+        )
+        val hint = link.unreachableHint()
+        assert(hint.contains("192.168.31.237")) { "the hint names the address" }
+        assert(hint.contains("same Wi-Fi")) { "the hint names the usual cause" }
+        assert(hint.contains("two networks")) { "the hint names the multi-adapter case" }
+    }
+
+    @Test
     fun aPairedLinkWithoutAnSasFallsBackToTheWireDetail() {
         val link = HostLink(connected = true, host = "studio", state = LinkState.CONNECTED, detail = "paired · Pixel")
         assertEquals("paired · Pixel", link.followUp)

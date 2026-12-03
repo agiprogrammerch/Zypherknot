@@ -66,7 +66,8 @@ fun DevicesPage(
                         "shown there with the one in your link, then approve.",
                 )
             }
-            if (link.state == LinkState.FAILED && link.detail.isNotEmpty()) {
+            if (link.state == LinkState.FAILED) {
+                ZkMuted(link.unreachableHint())
                 ZkSecondaryButton(text = "Try again", onClick = onValidatePairing)
             }
         }

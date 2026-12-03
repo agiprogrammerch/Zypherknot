@@ -19,8 +19,11 @@ use zk_core::pairing::{DeviceStore, PairingSession, PairingStatus};
 pub struct Offer {
     /// 6-digit human code.
     pub code: String,
-    /// URI to render as QR.
+    /// URI to render as QR (the host's primary address).
     pub uri: String,
+    /// The same link for every other LAN address this host has, so a phone on
+    /// a different network than the primary can still be handed a working link.
+    pub alternatives: Vec<String>,
 }
 
 /// Outcome of handling a `PairRequest`.
@@ -35,6 +38,13 @@ pub enum PairOutcome {
 }
 
 /// Best-effort LAN IPv4 of this host (routing-table probe, no traffic sent).
+///
+/// This is the address the kernel would use to leave the machine, which is
+/// the right default for a host with one real network — but see
+/// [`lan_addresses`] for the case that matters here: a host with two Wi-Fi
+/// adapters (or Wi-Fi plus Ethernet) has one address *per* network, and the
+/// phone is on exactly one of them, so publishing only this one can hand out an
+/// address the phone can never route to.
 pub fn lan_ip() -> Option<[u8; 4]> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("198.51.100.1:9").ok()?;
@@ -42,6 +52,197 @@ pub fn lan_ip() -> Option<[u8; 4]> {
         std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()),
         _ => None,
     }
+}
+
+/// One row of `/proc/net/route`: a subnet and the interface that serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Route {
+    /// Subnet base address.
+    network: std::net::Ipv4Addr,
+    /// Prefix length of the mask.
+    prefix: u32,
+    /// Interface the subnet is routed on.
+    interface: String,
+}
+
+impl Route {
+    /// Does this route carry `ip`?
+    fn contains(&self, ip: std::net::Ipv4Addr) -> bool {
+        let mask = if self.prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - self.prefix)
+        };
+        (u32::from(ip) & mask) == (u32::from(self.network) & mask)
+    }
+
+    /// The broadcast address of this route's subnet.
+    fn broadcast(&self) -> std::net::Ipv4Addr {
+        let mask = if self.prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - self.prefix)
+        };
+        std::net::Ipv4Addr::from(u32::from(self.network) | !mask)
+    }
+}
+
+/// True for addresses the phone can plausibly reach over the LAN (RFC1918).
+fn is_private_lan(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    (a == 10) || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+/// Parse a `/proc/net/route` table (one subnet per row).
+///
+/// The kernel writes both the destination and the mask as raw bytes in
+/// *network* order, printed as hex — so `001FA8C0` reads left to right as
+/// 00.1F.A8.C0 and the address is 192.168.31.0. Reading the hex as a plain
+/// integer would give 0.20.31.192 and never match a single route.
+fn parse_routes(text: &str) -> Vec<Route> {
+    let mut routes = Vec::new();
+    for line in text.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        let Ok(destination) = u32::from_str_radix(fields[1], 16) else {
+            continue;
+        };
+        let Ok(mask) = u32::from_str_radix(fields[7], 16) else {
+            continue;
+        };
+        // Byte-swap: the printed hex is the packed network-order bytes.
+        routes.push(Route {
+            network: std::net::Ipv4Addr::from(destination.swap_bytes()),
+            prefix: mask.swap_bytes().count_ones(),
+            interface: fields[0].to_string(),
+        });
+    }
+    routes
+}
+
+/// Parse the addresses this host owns out of `/proc/net/fib_trie`.
+///
+/// The trie lists a `/32 host LOCAL` entry above every address the kernel
+/// considers local: both host addresses and subnet broadcasts.
+fn parse_local_addresses(text: &str) -> Vec<std::net::Ipv4Addr> {
+    // The trie prints an address, then its type on the next line:
+    //     |-- 192.168.31.201
+    //        /32 host LOCAL
+    // A `/32 link BROADCAST` line instead of LOCAL means a broadcast address,
+    // which the kernel already tells us apart — but the route check below
+    // keeps it out either way.
+    let mut addresses = Vec::new();
+    let mut pending: Option<std::net::Ipv4Addr> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("|-- ") {
+            pending = rest.trim().parse::<std::net::Ipv4Addr>().ok();
+            continue;
+        }
+        let is_local = trimmed.ends_with("host LOCAL");
+        if let (Some(ip), true) = (pending, is_local) {
+            addresses.push(ip);
+        }
+        pending = None;
+    }
+    addresses
+}
+
+/// Which of `addresses` are real LAN addresses a phone could dial.
+///
+/// An address qualifies when it is private, not loopback, not the broadcast of
+/// its own subnet, and the interface serving its subnet is up. The last test is
+/// what keeps Docker/LXC/libvirt bridges out: their subnets are private too,
+/// but their interfaces are down and nothing routes there.
+fn reachable_lan_addresses(
+    routes: &[Route],
+    addresses: &[std::net::Ipv4Addr],
+    up_interfaces: &[String],
+    preferred: Option<std::net::Ipv4Addr>,
+) -> Vec<String> {
+    let mut found: Vec<std::net::Ipv4Addr> = Vec::new();
+    for ip in addresses {
+        if ip.is_loopback() || !is_private_lan(*ip) {
+            continue;
+        }
+        // Two adapters in the same subnet both have a route for it, so the
+        // longest prefix is a set of candidates: the address is reachable when
+        // any of those interfaces is up.
+        let candidates: Vec<&Route> = routes.iter().filter(|route| route.contains(*ip)).collect();
+        let Some(longest) = candidates.iter().map(|route| route.prefix).max() else {
+            continue;
+        };
+        let serving: Vec<&&Route> = candidates
+            .iter()
+            .filter(|route| route.prefix == longest)
+            .collect();
+        if serving.iter().any(|route| route.broadcast() == *ip) {
+            continue;
+        }
+        if !serving
+            .iter()
+            .any(|route| up_interfaces.iter().any(|name| name == &route.interface))
+        {
+            continue;
+        }
+        if !found.contains(ip) {
+            found.push(*ip);
+        }
+    }
+
+    // The address the kernel would route out of comes first: that is the
+    // historical "primary" the rest of the product expects.
+    let mut ordered = Vec::with_capacity(found.len());
+    if let Some(preferred) = preferred {
+        if found.contains(&preferred) {
+            ordered.push(preferred);
+        }
+    }
+    for ip in found {
+        if !ordered.contains(&ip) {
+            ordered.push(ip);
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|ip| ip.to_string())
+        .collect()
+}
+
+/// Which interfaces are up, from `/sys/class/net/*/operstate`.
+fn up_interfaces() -> Vec<String> {
+    let mut up = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
+        return up;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let state = std::fs::read_to_string(entry.path().join("operstate"))
+            .unwrap_or_default();
+        if state.trim() == "up" {
+            up.push(name);
+        }
+    }
+    up
+}
+
+/// Every LAN address this host has, best first.
+///
+/// A host with two Wi-Fi adapters has one address per network, and the phone
+/// is on exactly one of them — so pairing must offer all of them rather than
+/// only the address the kernel happens to prefer.
+pub fn lan_addresses() -> Vec<String> {
+    let routes = std::fs::read_to_string("/proc/net/route")
+        .map(|text| parse_routes(&text))
+        .unwrap_or_default();
+    let locals = std::fs::read_to_string("/proc/net/fib_trie")
+        .map(|text| parse_local_addresses(&text))
+        .unwrap_or_default();
+    reachable_lan_addresses(&routes, &locals, &up_interfaces(), lan_ip().map(|[a, b, c, d]| {
+        std::net::Ipv4Addr::new(a, b, c, d)
+    }))
 }
 
 pub struct PairingManager {
@@ -100,8 +301,28 @@ impl PairingManager {
             code: code.clone(),
         }
         .to_uri();
-        self.offer = Some((code.clone(), uri.clone(), std::time::Instant::now()));
-        Offer { code, uri }
+        // Every LAN address gets a link: two Wi-Fi adapters mean two
+        // networks, and only one of them holds the phone.
+        let mut alternatives = Vec::new();
+        for address in lan_addresses() {
+            let candidate = zk_core::discovery::PairingLink {
+                host: address,
+                port: listen_port,
+                fingerprint: self.identity.fingerprint().to_string(),
+                code: code.clone(),
+            }
+            .to_uri();
+            if candidate != uri && !alternatives.contains(&candidate) {
+                alternatives.push(candidate);
+            }
+        }
+        let all = Some((code.clone(), uri.clone(), std::time::Instant::now()));
+        self.offer = all;
+        Offer {
+            code,
+            uri,
+            alternatives,
+        }
     }
 
     /// Handle an incoming pair request; returns how to proceed.
@@ -250,5 +471,83 @@ pub fn lan_ip() -> Option<[u8; 4]> {
     /// Record a successful connection (updates last_seen; used by the listener).
     pub fn store_touch(&mut self, fingerprint: &str) -> Result<(), zk_core::pairing::StoreError> {
         self.store.touch(fingerprint)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A route table shaped like the machine this bug was found on: two Wi-Fi
+    /// adapters in the same subnet, plus down bridges for Docker/LXC/libvirt.
+    const ROUTES: &str = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nwlan0\t00000000\t01001FA8C0\t0003\t0\t0\t601\t00000000\t0\t0\t0\nwlan1\t00000000\t01001FA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\nlxcbr0\t0003000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\nwlan0\t001FA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\nlo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\ndocker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\nwlan1\t001FA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+
+    fn routes() -> Vec<Route> {
+        parse_routes(ROUTES)
+    }
+
+    #[test]
+    fn routes_parse_hex_network_order() {
+        let parsed = routes();
+        assert!(parsed.iter().any(|r| r.interface == "wlan1" && r.prefix == 24));
+        assert!(parsed.iter().any(|r| r.interface == "docker0" && r.prefix == 16));
+        assert!(parsed.iter().any(|r| r.interface == "lo" && r.prefix == 8));
+    }
+
+    #[test]
+    fn local_addresses_come_from_the_trie() {
+        let trie = "           |-- 192.168.31.201\n              /32 host LOCAL\n           |-- 192.168.31.255\n              /32 link BROADCAST\n           |-- 10.0.3.1\n              /32 host LOCAL\n";
+        let found = parse_local_addresses(trie);
+        assert_eq!(
+            found.len(),
+            2,
+            "a link BROADCAST entry is not a host address",
+        );
+        assert!(found.contains(&"192.168.31.201".parse().unwrap()));
+    }
+
+    #[test]
+    fn only_up_interface_addresses_are_offered() {
+        let locals: Vec<std::net::Ipv4Addr> = vec![
+            "192.168.31.201".parse().unwrap(), // wlan0
+            "192.168.31.237".parse().unwrap(), // wlan1
+            "172.17.0.1".parse().unwrap(),     // docker0 (down)
+            "10.0.3.1".parse().unwrap(),       // lxcbr0 (down)
+            "127.0.0.1".parse().unwrap(),      // loopback
+        ];
+        let up = vec!["lo".to_string(), "wlan0".to_string(), "wlan1".to_string()];
+        let found = reachable_lan_addresses(&routes(), &locals, &up, None);
+        assert_eq!(found, vec!["192.168.31.201", "192.168.31.237"]);
+    }
+
+    #[test]
+    fn subnet_broadcasts_are_never_offered() {
+        let locals: Vec<std::net::Ipv4Addr> =
+            vec!["192.168.31.255".parse().unwrap(), "192.168.31.201".parse().unwrap()];
+        let up = vec!["wlan0".to_string()];
+        let found = reachable_lan_addresses(&routes(), &locals, &up, None);
+        assert_eq!(found, vec!["192.168.31.201"], "the broadcast is not a host");
+    }
+
+    #[test]
+    fn the_preferred_address_comes_first() {
+        let locals: Vec<std::net::Ipv4Addr> =
+            vec!["192.168.31.201".parse().unwrap(), "192.168.31.237".parse().unwrap()];
+        let up = vec!["wlan0".to_string(), "wlan1".to_string()];
+        let preferred = "192.168.31.237".parse().unwrap();
+        assert_eq!(
+            reachable_lan_addresses(&routes(), &locals, &up, Some(preferred)),
+            vec!["192.168.31.237", "192.168.31.201"],
+        );
+    }
+
+    #[test]
+    fn vpn_addresses_stay_out() {
+        let locals: Vec<std::net::Ipv4Addr> =
+            vec!["100.95.164.78".parse().unwrap(), "192.168.31.201".parse().unwrap()];
+        let up = vec!["tailscale0".to_string(), "wlan0".to_string()];
+        assert_eq!(
+            reachable_lan_addresses(&routes(), &locals, &up, None),
+            vec!["192.168.31.201"],
+        );
     }
 }

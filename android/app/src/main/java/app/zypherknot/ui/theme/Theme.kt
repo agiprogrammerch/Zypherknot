@@ -86,10 +86,17 @@ private val DarkScheme = darkColorScheme(
     outline = Color(0xFF39404A),
 )
 
-/** App theme: follows the system, dark-mode aware, teal accent. */
+/**
+ * App theme: always light, teal accent.
+ *
+ * The design language is drawn for the light canvas (warm-to-mint gradient,
+ * near-white cards, ink #1F2937). A device dark preference would put muted
+ * ink on a dark surface at the wrong contrast, so light is forced whatever
+ * the system says — the same choice the GNOME client makes.
+ */
 @Composable
 fun ZypherknotTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
@@ -99,12 +106,8 @@ fun ZypherknotTheme(
     )
 }
 
-/** The soft warm-to-mint canvas both clients share. */
+/** The soft warm-to-mint canvas both clients share (light, always). */
 @Composable
 fun zkCanvasBrush(): Brush = Brush.linearGradient(
-    colors = if (isSystemInDarkTheme()) {
-        listOf(Color(0xFF1A1F24), Color(0xFF14181C), Color(0xFF16211D))
-    } else {
-        listOf(ZkPalette.Warm, ZkPalette.CanvasLight, ZkPalette.Mint)
-    },
+    colors = listOf(ZkPalette.Warm, ZkPalette.CanvasLight, ZkPalette.Mint),
 )

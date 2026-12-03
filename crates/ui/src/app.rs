@@ -151,19 +151,18 @@ impl Shared {
         }
     }
 
-    /// Choose the theme: applies it at once and retitles the header.
+    /// Choose the theme. The client is always light (the canvas and ink are
+    /// drawn for it), so this records the wish and reports it honestly rather
+    /// than pretending a dark scheme could work.
     pub fn set_theme(&self, theme: &str) {
         *self.theme.borrow_mut() = theme.to_string();
         let style_manager = adw::StyleManager::default();
-        match theme {
-            "light" => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
-            "dark" => style_manager.set_color_scheme(adw::ColorScheme::PreferDark),
-            _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
-        }
+        // Always light: the design language is drawn for the light canvas.
+        style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
         if let Some(label) = self.theme_label.borrow().as_ref() {
-            label.set_text(Self::theme_label_of(theme));
+            label.set_text("Light");
         }
-        self.toast(&format!("Theme: {}", Self::theme_label_of(theme)));
+        self.toast("Zypherknot runs in light, on every system");
     }
 
     // --- daemon badge --------------------------------------------------------
