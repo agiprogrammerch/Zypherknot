@@ -72,6 +72,10 @@ git tag v1.0.1 && git push origin v1.0.1
 The design language both clients share is pinned in `docs/DESIGN.md`; pairing
 is QR-first (the host shows the QR, the phone app scans it).
 
+The logo is generated, not hand-copied: `assets/logo/render.py` renders the
+same mark for Linux (`hicolor` icons in the `.deb`, the GTK sidebar header) and
+Android (adaptive icon). See `assets/logo/README.md`.
+
 Linux UI — the GNOME client (GTK4 + libadwaita, Rust) is the only desktop
 interface; all commands are reachable from it:
 

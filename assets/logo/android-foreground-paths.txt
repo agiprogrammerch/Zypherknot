@@ -1,0 +1,21 @@
+# Android vector pathData for the mark (ic_launcher_foreground.xml)
+<path android:strokeColor="#0E9F8A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 61.56,54.00 A 20.52,20.52 0 0 1 41.04,74.52" />
+    <path android:strokeColor="#0E9F8A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 41.04,74.52 A 20.52,20.52 0 0 1 20.52,54.00" />
+    <path android:strokeColor="#0E9F8A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 20.52,54.00 A 20.52,20.52 0 0 1 41.04,33.48" />
+    <path android:strokeColor="#0E9F8A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 41.04,33.48 A 20.52,20.52 0 0 1 61.56,54.00" />
+    <path android:strokeColor="#12B39A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 87.48,54.00 A 20.52,20.52 0 0 1 66.96,74.52" />
+    <path android:strokeColor="#12B39A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 66.96,74.52 A 20.52,20.52 0 0 1 46.44,54.00" />
+    <path android:strokeColor="#12B39A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 46.44,54.00 A 20.52,20.52 0 0 1 66.96,33.48" />
+    <path android:strokeColor="#12B39A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 66.96,33.48 A 20.52,20.52 0 0 1 87.48,54.00" />
+    <path android:strokeColor="#0E9F8A" android:strokeWidth="7.56" android:fillColor="#00000000"
+        android:pathData="M 44.31,33.74 A 20.52,20.52 0 0 1 60.22,46.70" />
+    <path android:fillColor="#0B7F6E"
+        android:pathData="M 49.03 54.00 a 4.97 4.97 0 1,0 9.94 0 a 4.97 4.97 0 1,0 -9.94 0 Z" />

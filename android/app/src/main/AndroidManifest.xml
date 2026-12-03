@@ -54,15 +54,16 @@
             </intent-filter>
         </activity>
 
-        <!-- In-app QR scanner (zxing). `tools:replace` keeps our install-time
-             theme while the library asks for a full-sensor orientation. -->
+        <!-- In-app QR scanner (zxing). The library ships its own declaration
+             for this activity, so both its theme and its orientation are
+             replaced with ours (the manifest merger needs the list). -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:exported="false"
             android:screenOrientation="fullSensor"
             android:stateNotNeeded="true"
             android:theme="@style/Theme.Zypherknot"
-            tools:replace="android:screenOrientation" />
+            tools:replace="android:screenOrientation,android:theme" />
 
         <!-- M0.8: skeleton service so the notification channel, FGS type and
              lifecycle exist before features land. M1 turns this on. -->

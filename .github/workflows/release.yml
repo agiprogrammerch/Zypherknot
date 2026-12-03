@@ -54,7 +54,7 @@ jobs:
         run: |
           version="${{ steps.release.outputs.version }}"
           ZKD_DEB_VERSION="$version" bash scripts/build-deb.sh | tail -20
-          echo "ZK_DEB=$PWD/dist/zypherknot_${version}_amd64.deb" >> "$GITHUB_ENV"
+          echo "ZK_DEB=$PWD/dist/zypherknot_v${version}_amd64.deb" >> "$GITHUB_ENV"
 
       - name: Verify the package
         run: |
@@ -145,8 +145,8 @@ jobs:
           Local-first, LAN-only cross-device linking for Linux + Android 7.0+.
 
           ## Contents
-          - zypherknot_${tag#v}_amd64.deb - Linux host daemon + GNOME client (GTK4/libadwaita)
-          - app-release-unsigned.apk - the Android client, release build (unsigned: add a
+          - zypherknot_v${tag#v}_amd64.deb - Linux host daemon + GNOME client (GTK4/libadwaita)
+          - zypherknot_v${tag#v}_android.apk - the Android client, release build (unsigned: add a
             signing config in CI secrets to sign; the debug APK stays a workflow artifact)
 
           ## Install
@@ -166,7 +166,10 @@ jobs:
         run: |
           tag="$TAG"
           version="${tag#v}"
-          assets="artifacts/zypherknot_${version}_amd64.deb artifacts/app-release-unsigned.apk"
+          # Both artifacts carry the version and the platform:
+          # zypherknot_v<version>_amd64.deb and zypherknot_v<version>_android.apk
+          mv artifacts/app-release-unsigned.apk "artifacts/zypherknot_v${version}_android.apk"
+          assets="artifacts/zypherknot_v${version}_amd64.deb artifacts/zypherknot_v${version}_android.apk"
           for asset in $assets; do
             test -s "$asset" || { echo "missing release asset: $asset"; ls -l artifacts/; exit 1; }
           done

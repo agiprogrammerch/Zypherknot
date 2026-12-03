@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512">
+  <title>Zypherknot</title>
+  <g fill="none" stroke-linecap="round">
+  <path d="M 57.00 50.00 A 19.0 19.0 0 0 1 38.00 69.00" stroke="#0E9F8A" stroke-width="7.0"/>
+  <path d="M 38.00 69.00 A 19.0 19.0 0 0 1 19.00 50.00" stroke="#0E9F8A" stroke-width="7.0"/>
+  <path d="M 19.00 50.00 A 19.0 19.0 0 0 1 38.00 31.00" stroke="#0E9F8A" stroke-width="7.0"/>
+  <path d="M 38.00 31.00 A 19.0 19.0 0 0 1 57.00 50.00" stroke="#0E9F8A" stroke-width="7.0"/>
+  <path d="M 81.00 50.00 A 19.0 19.0 0 0 1 62.00 69.00" stroke="#12B39A" stroke-width="7.0"/>
+  <path d="M 62.00 69.00 A 19.0 19.0 0 0 1 43.00 50.00" stroke="#12B39A" stroke-width="7.0"/>
+  <path d="M 43.00 50.00 A 19.0 19.0 0 0 1 62.00 31.00" stroke="#12B39A" stroke-width="7.0"/>
+  <path d="M 62.00 31.00 A 19.0 19.0 0 0 1 81.00 50.00" stroke="#12B39A" stroke-width="7.0"/>
+  <path d="M 41.03 31.24 A 19.0 19.0 0 0 1 55.76 43.24" stroke="#0E9F8A" stroke-width="7.0"/>
+  <circle cx="50" cy="50" r="4.6" fill="#0B7F6E" stroke="none"/>
+  </g>
+</svg>

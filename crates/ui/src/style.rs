@@ -110,6 +110,11 @@ headerbar, headerbar.deck, .zk-canvas {
 }
 .media-button:hover { background-color: rgba(14, 159, 138, 0.12); }
 
+/* ---- Brand mark --------------------------------------------------------- */
+.brand-mark {
+  margin-right: 2px;
+}
+
 /* ---- Sidebar rail ------------------------------------------------------- */
 .zk-sidebar {
   background-color: rgba(255, 255, 255, 0.92);

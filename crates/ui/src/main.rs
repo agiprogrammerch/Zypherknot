@@ -222,6 +222,34 @@ fn build_window(app: &adw::Application, shared: &Rc<app::Shared>) -> adw::Applic
     window
 }
 
+/// The Zypherknot mark as a picture widget (the 96px render from assets/logo).
+///
+/// The PNG is compiled in, so the app shows the brand mark even on a system
+/// without the icon theme installed (and the .deb ships the same files in
+/// hicolor for the launcher).
+fn logo_picture() -> gtk::Picture {
+    const SIZE: usize = 96;
+    let picture = gtk::Picture::new();
+    // Raw RGBA pixels (96x96, stride 384): MemoryTexture wants pixels, not a
+    // PNG container. Same artwork the .deb ships in hicolor.
+    let pixels: &[u8; SIZE * SIZE * 4] = include_bytes!(
+        "../../../assets/logo/zypherknot-mark-96.rgba"
+    );
+    let bytes = glib::Bytes::from_static(pixels);
+    let texture = gtk::gdk::MemoryTexture::new(
+        SIZE as i32,
+        SIZE as i32,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        4 * SIZE,
+    )
+    .upcast::<gtk::gdk::Texture>();
+    picture.set_paintable(Some(&texture));
+    picture.set_can_shrink(false);
+    picture.set_size_request(28, 28);
+    picture
+}
+
 /// A flat header icon button that opens a popover (settings).
 fn header_menu_icon(icon: &str, tooltip: &str) -> gtk::MenuButton {
     let button = gtk::MenuButton::new();
@@ -297,11 +325,9 @@ fn sidebar_rail(stack: &gtk::Stack) -> (gtk::Box, gtk::ListBox) {
     sidebar.set_vexpand(true);
 
     let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let logo = gtk::Image::builder()
-        .icon_name("network-workgroup-symbolic")
-        .pixel_size(28)
-        .build();
-    logo.add_css_class("accent");
+    // The brand mark, drawn from the same artwork the launcher uses.
+    let logo = logo_picture();
+    logo.add_css_class("brand-mark");
     let brand_label = gtk::Label::new(Some("Zypherknot"));
     brand_label.add_css_class("card-title");
     brand.append(&logo);

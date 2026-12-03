@@ -2,7 +2,7 @@
 # Build the local .deb package (plain dpkg-deb - no debhelper dependencies).
 #
 # Usage:  scripts/build-deb.sh
-# Output: dist/zypherknot_<version>_amd64.deb
+# Output: dist/zypherknot_v<version>_amd64.deb
 # A git tag (v1.0.1) publishes both the .deb and the APKs: see
 # .github/workflows/release.yml
 #
@@ -22,7 +22,7 @@ ARCH="amd64"
 EMAIL="${ZKD_DEB_EMAIL:-$(git -C "$ROOT" config user.email 2>/dev/null || echo "maintainer@zypherknot.local")}"
 DIST="$ROOT/dist"
 STAGE="$DIST/stage"
-DEB="$DIST/${PKG}_${VERSION}_${ARCH}.deb"
+DEB="$DIST/zypherknot_v${VERSION}_${ARCH}.deb"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -76,6 +76,14 @@ if [ "$UI_AVAILABLE" = "1" ]; then
     install -Dm755 "$ROOT/target/release/zypherknot-ui" "$STAGE/usr/bin/zypherknot-ui"
     install -Dm644 "$ROOT/packaging/desktop/zypherknot-ui.desktop" \
                      "$STAGE/usr/share/applications/zypherknot-ui.desktop"
+    # The brand mark, in the hicolor theme (so the .desktop Icon=zypherknot
+    # resolves everywhere a theme is installed, not just GNOME).
+    for size in 48 128 256; do
+        install -Dm644 "$ROOT/assets/logo/zypherknot-mark-${size}.png" \
+            "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/zypherknot.png"
+    done
+    install -Dm644 "$ROOT/assets/logo/zypherknot-mark.svg" \
+        "$STAGE/usr/share/icons/hicolor/scalable/apps/zypherknot.svg"
 fi
 install -Dm644 "$ROOT/packaging/systemd/zypherknotd.service" \
                  "$STAGE/usr/lib/systemd/user/zypherknotd.service"

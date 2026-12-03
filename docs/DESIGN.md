@@ -89,6 +89,21 @@ order — and every one of them is a real action, not decoration:
 | ⚙ | Settings | theme popover (auto / light / dark), applied live |
 | ● Running | Daemon badge | green while `zkd` answers, grey when it does not; click for version · protocol · port · session |
 
+## Logo
+
+One mark, generated from one geometry by `assets/logo/render.py` (Pillow): two
+interlocking rings — the "knot", i.e. two devices linked — with a node where
+they cross, in the brand teal.
+
+- Linux: shipped in the `.deb` as `hicolor` icons (48/128/256 + scalable SVG),
+  which is what the `.desktop` `Icon=zypherknot` resolves to; the GTK sidebar
+  header draws the same artwork compiled into the binary.
+- Android: `ic_launcher_foreground.xml` (the mark) over
+  `ic_launcher_background.xml` (the canvas gradient) as an adaptive icon, with
+  a legacy vector icon for API 24–25.
+
+See `assets/logo/README.md` for the full list.
+
 ## QR pairing
 
 `zkd` mints the pairing URI (`{"cmd":"offer"}` → `code`, `uri`, `expires_in_s`)
