@@ -162,6 +162,7 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+          pattern: zypherknot-deb+zypherknot-apk
 
       - name: Resolve the release tag
         id: release
@@ -198,14 +199,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          set -uo pipefail
           tag="$TAG"
           version="${tag#v}"
-          # Both artifacts carry the version and the platform:
-          # zypherknot_v<version>_amd64.deb and zypherknot_v<version>_android.apk
-          mv artifacts/app-release-unsigned.apk "artifacts/zypherknot_v${version}_android.apk"
-          assets="artifacts/zypherknot_v${version}_amd64.deb artifacts/zypherknot_v${version}_android.apk"
+          echo "downloaded artifacts:"; find artifacts -type f | sed 's/^/  /'
+
+          # The APK may land flat or under its artifact directory, depending on
+          # how the runner unpacks merged artifacts: find it either way.
+          apk="$(find artifacts -type f -name '*.apk' ! -name '*-debug.apk' | head -1)"
+          [ -n "$apk" ] || { echo "no release APK among the artifacts"; exit 1; }
+          mv "$apk" "artifacts/zypherknot_v${version}_android.apk"
+
+          deb="artifacts/zypherknot_v${version}_amd64.deb"
+          assets="$deb artifacts/zypherknot_v${version}_android.apk"
           for asset in $assets; do
-            test -s "$asset" || { echo "missing release asset: $asset"; ls -l artifacts/; exit 1; }
+            test -s "$asset" || { echo "missing release asset: $asset"; ls -lR artifacts; exit 1; }
           done
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $assets --clobber
