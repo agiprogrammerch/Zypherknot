@@ -327,3 +327,14 @@ fun ByteArray.toHexLower(): String {
 /** SHA-256 of these bytes, lowercase hex — the fingerprint format both ends use. */
 fun ByteArray.sha256Hex(): String =
     java.security.MessageDigest.getInstance("SHA-256").digest(this).toHexLower()
+
+/**
+ * Does a certificate's fingerprint authorise the host we dialled?
+ *
+ * The QR carries the host's identity fingerprint over the out-of-band
+ * channel; that — not a trust anchor — is what authenticates a LAN peer, so
+ * the comparison is the whole security decision. Case and stray whitespace
+ * are normalised so a hand-typed link still matches.
+ */
+fun pinMatches(presented: String, expected: String): Boolean =
+    presented.trim().lowercase() == expected.trim().lowercase()

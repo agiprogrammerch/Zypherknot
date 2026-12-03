@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -96,7 +97,7 @@ class ControlClient(
                 out.flush()
 
                 val frame = Wire.readFrame(input) ?: run {
-                    fail("host closed the connection")
+                    fail(link.host, "host closed the connection")
                     return
                 }
                 when (val reply = Wire.parseReply(frame)) {
@@ -109,7 +110,7 @@ class ControlClient(
                                 sas = reply.sas,
                             ),
                         )
-                        keepAlive(out, input)
+                        keepAlive(link.host, out, input)
                         return
                     }
 
@@ -127,7 +128,7 @@ class ControlClient(
                     }
 
                     is Incoming.Error -> {
-                        fail("host refused: ${reply.message}")
+                        fail(link.host, "host refused: ${reply.message}")
                         return
                     }
 
@@ -139,7 +140,7 @@ class ControlClient(
                 Thread.sleep(RETRY_MS)
             }
         } catch (e: Exception) {
-            fail(e.message ?: e.javaClass.simpleName)
+            fail(link.host, e.message ?: e.javaClass.simpleName)
         } finally {
             try {
                 socket?.close()
@@ -149,7 +150,7 @@ class ControlClient(
     }
 
     /** Keep the link alive: a ping every [KEEPALIVE_MS], read whatever comes. */
-    private fun keepAlive(out: java.io.OutputStream, input: InputStream) {
+    private fun keepAlive(host: String, out: java.io.OutputStream, input: InputStream) {
         var nonce = 1L
         while (!stopping.get()) {
             try {
@@ -157,31 +158,59 @@ class ControlClient(
                 out.flush()
                 val frame = Wire.readFrame(input)
                 if (frame == null) {
-                    fail("host closed the connection")
+                    fail(host, "host closed the connection")
                     return
                 }
                 Thread.sleep(KEEPALIVE_MS)
             } catch (e: Exception) {
-                fail(e.message ?: e.javaClass.simpleName)
+                fail(host, e.message ?: e.javaClass.simpleName)
                 return
             }
         }
     }
 
-    private fun fail(reason: String) {
+    private fun fail(host: String?, reason: String) {
         Log.w(TAG, "connection failed: $reason")
-        // A TCP timeout here means the packet never got an answer: the PC is
-        // asleep, on another network, or its address changed (a PC with two
-        // networks answers on only one of them).
-        val detail = if (reason.contains("timed out") || reason.contains("connect")) {
-            "$reason — the PC did not answer"
-        } else {
-            reason
+        val detail = buildString {
+            append(reason)
+            when {
+                reason.contains("PKIX") || reason.contains("certificate") ->
+                    append(" — the PC's certificate could not be checked")
+
+                reason.contains("timed out") ->
+                    append(" — the PC did not answer")
+
+                else -> {}
+            }
         }
-        post(HostLink(state = LinkState.FAILED, detail = detail))
+        post(HostLink(host = host, state = LinkState.FAILED, detail = detail))
     }
 
     // --- TLS + pinning -------------------------------------------------------
+
+    /**
+     * A socket factory for a LAN-first product: the host's certificate is
+     * self-signed, so there is no trust anchor to validate against — and the
+     * default factory rejects it with "PKIX path building failed" *before* the
+     * pin is ever compared. The trust manager below therefore accepts the
+     * chain's own integrity, and [pinnedSocket] authorises the host by its
+     * fingerprint (the SHA-256 carried in the QR, i.e. the out-of-band
+     * channel). A wrong host is still refused, one line later.
+     */
+    private val pinningFactory: javax.net.ssl.SSLSocketFactory by lazy {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) = Unit
+
+            override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {
+                if (chain.isNullOrEmpty()) throw IllegalArgumentException("host sent no certificate")
+            }
+
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        }
+        val context = javax.net.ssl.SSLContext.getInstance("TLS")
+        context.init(null, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+        context.socketFactory
+    }
 
     /**
      * Open a TLS socket whose certificate must match the fingerprint in the
@@ -189,7 +218,7 @@ class ControlClient(
      */
     private fun pinnedSocket(link: PairingLink): SSLSocket {
         val expected = link.fingerprint.trim().lowercase()
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val factory = pinningFactory
         val raw = factory.createSocket()
         raw.connect(InetSocketAddress(link.host, link.port), CONNECT_TIMEOUT_MS)
         raw.soTimeout = READ_TIMEOUT_MS
@@ -202,7 +231,7 @@ class ControlClient(
         val leaf = chain.firstOrNull() as? X509Certificate
             ?: throw SecurityException("host sent no certificate")
         val presented = MessageDigest.getInstance("SHA-256").digest(leaf.encoded).toHexLower()
-        if (presented != expected) {
+        if (!pinMatches(presented, expected)) {
             tls.close()
             throw SecurityException(
                 "host fingerprint mismatch: expected ${expected.take(16)}…, got ${presented.take(16)}…",
