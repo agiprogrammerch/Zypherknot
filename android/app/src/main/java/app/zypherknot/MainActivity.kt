@@ -13,6 +13,7 @@ import app.zypherknot.core.Protocol
 import app.zypherknot.ui.HostLink
 import app.zypherknot.ui.ZypherknotApp
 import app.zypherknot.ui.localDevice
+import app.zypherknot.ui.validatePairingLink
 import app.zypherknot.ui.theme.ZypherknotTheme
 
 /**
@@ -94,11 +95,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         // A pairing link arriving while the app is already open.
-        pairUri.value = intent?.data?.toString().orEmpty()
+        pairUri.value = intent.data?.toString().orEmpty()
     }
 
     /** Re-read the listener state when we come back from Settings. */
