@@ -86,15 +86,18 @@ jobs:
           yes | "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
       - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
+        run: chmod +x android/gradlew
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
 
       # lintDebug is the API-24 safety net (its NewApi check fails the build
       # when code calls an API above minSdk without a Build.VERSION guard);
       # test runs the pure-state unit tests that pin the UI model.
       - name: Build APKs, lint, and run unit tests
+        working-directory: android
         run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test
 
       - name: Upload the debug APK

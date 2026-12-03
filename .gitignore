@@ -8,6 +8,9 @@
 *.apk
 *.aab
 *.jar
+# ...but the Gradle wrapper belongs in the repo: CI has no Gradle installed,
+# and without the jar `./gradlew` cannot bootstrap the Android build.
+!android/gradle/wrapper/gradle-wrapper.jar
 
 # Android / Gradle
 android/.gradle/
