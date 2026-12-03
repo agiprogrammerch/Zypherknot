@@ -39,7 +39,15 @@ jobs:
       # when code calls an API above minSdk without a Build.VERSION guard.
       - name: Build APKs, lint, and run unit tests
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test
+        # Maven Central rate-limits (429) the first time a new dependency is
+        # fetched, so a cold cache can fail on a retryable network error.
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "gradle attempt $attempt failed (likely a 429); retrying in 30s"
+            sleep 30
+          done
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

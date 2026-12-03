@@ -43,10 +43,14 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          # The GNOME UI needs the GTK4 dev packages; the daemon does not.
-          sudo apt-get install -y --no-install-recommends \
-            protobuf-compiler libgtk-4-dev libadwaita-1-dev libgraphene-1.0-dev
+          # Debian mirrors rate-limit too; retry the pair before giving up.
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              protobuf-compiler libgtk-4-dev libadwaita-1-dev libgraphene-1.0-dev && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "apt attempt $attempt failed; retrying in 30s"
+            sleep 30
+          done
 
       - name: Build the package
         env:
@@ -98,7 +102,15 @@ jobs:
       # test runs the pure-state unit tests that pin the UI model.
       - name: Build APKs, lint, and run unit tests
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test
+        # Maven Central rate-limits (429) the first time a new dependency is
+        # fetched, so a cold cache can fail on a retryable network error.
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "gradle attempt $attempt failed (likely a 429); retrying in 30s"
+            sleep 30
+          done
 
       # Debug stays a workflow artifact (handy in CI); the release carries
       # exactly one APK — the release build.
