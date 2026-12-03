@@ -100,17 +100,19 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test
 
-      - name: Upload the debug APK
+      # Debug stays a workflow artifact (handy in CI); the release carries
+      # exactly one APK — the release build.
+      - name: Upload the debug APK (workflow artifact only)
         uses: actions/upload-artifact@v4
         with:
           name: zypherknot-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          if-no-files-found: ignore
 
       - name: Upload the release APK (unsigned)
         uses: actions/upload-artifact@v4
         with:
-          name: zypherknot-release-unsigned-apk
+          name: zypherknot-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
@@ -144,7 +146,8 @@ jobs:
 
           ## Contents
           - zypherknot_${tag#v}_amd64.deb - Linux host daemon + GNOME client (GTK4/libadwaita)
-          - APKs - debug, plus release (unsigned: add a signing config in CI secrets to sign)
+          - app-release-unsigned.apk - the Android client, release build (unsigned: add a
+            signing config in CI secrets to sign; the debug APK stays a workflow artifact)
 
           ## Install
           sudo apt install ./zypherknot_${tag#v}_amd64.deb
@@ -156,16 +159,21 @@ jobs:
           Developer: Arush Shakya
           NOTES
 
-      - name: Publish
+      - name: Publish one .deb and one APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           tag="$TAG"
+          version="${tag#v}"
+          assets="artifacts/zypherknot_${version}_amd64.deb artifacts/app-release-unsigned.apk"
+          for asset in $assets; do
+            test -s "$asset" || { echo "missing release asset: $asset"; ls -l artifacts/; exit 1; }
+          done
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" artifacts/* --clobber
+            gh release upload "$tag" $assets --clobber
           else
-            gh release create "$tag" artifacts/* \
+            gh release create "$tag" $assets \
               --title "Zypherknot $tag" \
               --notes-file "$RUNNER_TEMP/notes.md"
           fi

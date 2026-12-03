@@ -86,6 +86,10 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 
+    // In-app camera scanner for the host's pairing QR. Bundles zxing's core,
+    // needs no Play Services, and works from API 24 up.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
     // Java 8+ desugaring runtime (required by isCoreLibraryDesugaringEnabled).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 

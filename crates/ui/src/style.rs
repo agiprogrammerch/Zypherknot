@@ -31,7 +31,7 @@ headerbar, headerbar.deck, .zk-canvas {
 }
 .card-subtitle {
   font-size: 9pt;
-  color: #6B7280;
+  color: #4B5563;
 }
 .section-title {
   font-size: 17pt;
@@ -39,7 +39,7 @@ headerbar, headerbar.deck, .zk-canvas {
   color: #1F2937;
 }
 .dim-label {
-  color: #6B7280;
+  color: #4B5563;
   font-size: 9pt;
 }
 
@@ -121,9 +121,14 @@ headerbar, headerbar.deck, .zk-canvas {
   border-radius: 14px;
   padding: 10px;
   margin: 2px;
+  color: #374151;
+}
+.zk-sidebar row:hover {
+  background-color: rgba(31, 41, 55, 0.06);
 }
 .zk-sidebar row:selected {
-  background-color: rgba(14, 159, 138, 0.16);
+  background-color: rgba(14, 159, 138, 0.22);
+  color: #0B7F6E;
 }
 
 /* ---- Pairing QR -------------------------------------------------------- */
@@ -142,7 +147,19 @@ headerbar, headerbar.deck, .zk-canvas {
 .pair-uri {
   font-family: monospace;
   font-size: 8pt;
-  color: #6B7280;
+  color: #374151;
+}
+
+/* ---- Header icons ------------------------------------------------------- */
+/* Adwaita renders flat icon buttons very faintly on a light canvas; spell out
+   the ink so the controls are as visible as their tooltips. */
+.header-icon {
+  color: #374151;
+  padding: 6px;
+}
+.header-icon:hover {
+  color: #111827;
+  background-color: rgba(14, 159, 138, 0.12);
 }
 
 /* ---- Header badges ----------------------------------------------------- */
@@ -153,8 +170,8 @@ headerbar, headerbar.deck, .zk-canvas {
   box-shadow: none;
 }
 .pill-button:hover { background-color: rgba(14, 159, 138, 0.10); }
-.pill-on  { color: #10B981; font-weight: 700; font-size: 9pt; }
-.pill-off { color: #9CA3AF; font-weight: 700; font-size: 9pt; }
+.pill-on  { color: #0B8A63; font-weight: 700; font-size: 9pt; }
+.pill-off { color: #4B5563; font-weight: 700; font-size: 9pt; }
 
 /* ---- Scrolling content pages ------------------------------------------- */
 .zk-page {

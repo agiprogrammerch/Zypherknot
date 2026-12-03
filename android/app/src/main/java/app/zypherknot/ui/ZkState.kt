@@ -44,20 +44,58 @@ fun localDevice(
 )
 
 /**
- * Host connection state. The control client lands with M1, so this stays
- * honest: nothing here claims a link that does not exist yet.
+ * How the link to a host is doing. The control client talks the real protocol
+ * (`core/ControlClient`), so every state here is a state the wire can be in.
+ */
+enum class LinkState {
+    IDLE,
+    CONNECTING,
+    AWAITING_APPROVAL,
+    CONNECTED,
+    FAILED,
+}
+
+/**
+ * Host connection state, as the dashboard shows it.
+ *
+ * [detail] carries the human line ("approve on Dr-Doom", the refusal reason);
+ * [sas] is the agreed short authentication string, shown so the user can
+ * compare it with the host's UI.
  */
 data class HostLink(
     val connected: Boolean = false,
     val host: String? = null,
+    val state: LinkState = LinkState.IDLE,
+    val detail: String = "",
+    val sas: String? = null,
 ) {
     /** Status line for the dashboard card. */
     val statusLabel: String
-        get() = if (connected && host != null) "Connected to $host" else "No host connected"
+        get() = when {
+            connected && host != null -> "Connected to $host"
+            state == LinkState.AWAITING_APPROVAL -> "Waiting for approval"
+            state == LinkState.CONNECTING -> "Connecting…"
+            state == LinkState.FAILED -> "Not connected"
+            else -> "No host connected"
+        }
 
     /** Short badge text. */
     val badge: String
-        get() = if (connected) "online" else "offline"
+        get() = when {
+            connected -> "online"
+            state == LinkState.CONNECTING -> "connecting"
+            state == LinkState.AWAITING_APPROVAL -> "waiting"
+            state == LinkState.FAILED -> "offline"
+            else -> "offline"
+        }
+
+    /** True while a connection attempt is worth waiting on. */
+    val busy: Boolean
+        get() = state == LinkState.CONNECTING || state == LinkState.AWAITING_APPROVAL
+
+    /** Follow-up line: the SAS when paired, otherwise whatever the wire said. */
+    val followUp: String
+        get() = if (connected && sas != null) "SAS $sas — compare it with the PC" else detail
 }
 
 /** Human byte count ("1.4 MB"), matching crates/ui/src/state.rs. */

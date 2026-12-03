@@ -97,13 +97,37 @@ and the GNOME client draws it as a QR:
 - `crates/ui/src/qr.rs` renders it with the pure-Rust `qrcode` encoder into an
   RGBA buffer, shown as a `gdk::MemoryTexture` — no system QR library, no extra
   shared object in the package.
-- The Android app registers `zypherknot://pair?...` (see
-  `AndroidManifest.xml`), so any scanner can hand the URI over; its own
-  **Scan QR** button launches one (`com.google.zxing.client.android.SCAN`,
-  with advice when none is installed).
+- The Android app has an in-app camera scanner (**Scan QR** on the pairing
+  card: `zxing-android-embedded`, bundled, no Play Services, works from API 24)
+  and it also accepts a pasted link or a `zypherknot://pair` deep link, all
+  through one path (`MainActivity` owns the pairing state).
 - Verified optically: the rendered QR decodes back to the exact URI
   (`ZK_QR_DUMP=/tmp/pair.bmp cargo test -p zypherknot-ui qr::`, then any QR
   decoder; OpenCV's `QRCodeDetector` confirms it).
+
+## The control plane, on the phone
+
+`android/app/src/main/java/app/zypherknot/core/` speaks the real protocol
+(`proto/control.proto`), so a scanned QR becomes a paired device:
+
+- `Wire.kt` — the only protobuf the client needs: varints, tags, length
+  delimited fields, `u32_be length || payload` frames, and the pairing
+  messages (`PairRequest`, `PairResult`, `PairChallenge`, `ErrorInfo`).
+  Pure functions, so the encoding is pinned by unit tests.
+- `PairingIdentity.kt` — the phone's stable identity: a persistent random
+  32-byte fingerprint (what the host stores to recognise an approved device)
+  plus a stable 64-bit device id.
+- `ControlClient.kt` — one thread: TLS to `host:port` with the certificate
+  **pinned** (its SHA-256 must equal the fingerprint from the QR), then
+  `PairRequest` with the 6-digit code. The host either pairs immediately
+  (QR is the out-of-band check), asks a human to approve (`PairChallenge` →
+  "approve on <host>", re-asked every 3 s), or refuses with a reason. Once
+  paired, a ping keeps the link alive and the GNOME client shows the device
+  as connected.
+
+Client capabilities are sent as `0` on purpose: no clipboard/notification
+relay exists on the phone yet, and claiming a capability the host would push
+to would be a lie.
 
 ## Memory posture
 

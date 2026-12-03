@@ -235,6 +235,7 @@ fn header_menu_icon(icon: &str, tooltip: &str) -> gtk::MenuButton {
 fn header_icon(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.add_css_class("flat");
+    button.add_css_class("header-icon");
     button.set_tooltip_text(Some(tooltip));
     button
 }

@@ -30,6 +30,10 @@ supported rather than merely installable:
 
 ```sh
 ./gradlew assembleDebug assembleRelease lintDebug test    # runs in CI
+
+The pairing QR is scanned in-app: `zxing-android-embedded` bundles zxing's core
+(no Play Services, works from API 24) and the camera permission is optional —
+a phone without a camera pairs by pasting the link instead.
 ```
 
 Artifacts are uploaded by the `android` workflow: `zypherknot-debug-apk`,

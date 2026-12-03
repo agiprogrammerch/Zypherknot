@@ -37,10 +37,42 @@ class ZkStateTest {
         assertFalse(link.connected)
         assertEquals("No host connected", link.statusLabel)
         assertEquals("offline", link.badge)
+        assertFalse(link.busy)
+    }
 
-        val linked = HostLink(connected = true, host = "studio")
+    @Test
+    fun hostLinkNamesEveryStateTheControlClientCanBeIn() {
+        val connecting = HostLink(
+            host = "studio",
+            state = LinkState.CONNECTING,
+            detail = "contacting studio:47891",
+        )
+        assertEquals("Connecting…", connecting.statusLabel)
+        assertEquals("connecting", connecting.badge)
+        assertTrue(connecting.busy)
+        assertEquals("contacting studio:47891", connecting.detail)
+
+        val waiting = HostLink(host = "studio", state = LinkState.AWAITING_APPROVAL, detail = "approve on studio")
+        assertEquals("Waiting for approval", waiting.statusLabel)
+        assertEquals("waiting", waiting.badge)
+        assertTrue(waiting.busy)
+
+        val failed = HostLink(state = LinkState.FAILED, detail = "host refused: code expired")
+        assertEquals("Not connected", failed.statusLabel)
+        assertEquals("offline", failed.badge)
+        assertFalse(failed.busy)
+
+        val linked = HostLink(connected = true, host = "studio", state = LinkState.CONNECTED, sas = "7-cedar")
         assertEquals("Connected to studio", linked.statusLabel)
         assertEquals("online", linked.badge)
+        assertFalse(linked.busy)
+        assertEquals("SAS 7-cedar — compare it with the PC", linked.followUp)
+    }
+
+    @Test
+    fun aPairedLinkWithoutAnSasFallsBackToTheWireDetail() {
+        val link = HostLink(connected = true, host = "studio", state = LinkState.CONNECTED, detail = "paired · Pixel")
+        assertEquals("paired · Pixel", link.followUp)
     }
 
     @Test

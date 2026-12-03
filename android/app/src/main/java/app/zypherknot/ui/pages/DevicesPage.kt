@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.zypherknot.ui.HostLink
+import app.zypherknot.ui.LinkState
 import app.zypherknot.ui.LocalDevice
 import app.zypherknot.ui.ZkBadge
 import app.zypherknot.ui.ZkCard
@@ -23,9 +24,9 @@ import app.zypherknot.ui.ZkTextField
 /**
  * Devices — "All your devices in one dashboard".
  *
- * Until the M1 control client lands, this page is deliberately honest: the
- * phone describes itself, names the host link state, and hosts the pairing
- * entry point (validated by the same parser the deep link uses).
+ * The phone describes itself, then shows the real state of the link to the
+ * host: idle, connecting, waiting for approval, connected (with the agreed
+ * SAS), or failed with the reason the wire gave.
  */
 @Composable
 fun DevicesPage(
@@ -50,10 +51,24 @@ fun DevicesPage(
 
         ZkCard(title = "Host link") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ZkBadge(link.badge, positive = link.connected)
+                ZkBadge(
+                    text = link.badge,
+                    positive = link.state == LinkState.CONNECTED,
+                )
                 ZkMuted(text = "  " + link.statusLabel, modifier = Modifier.padding(start = 4.dp))
             }
-            ZkMuted("Pair a desktop to link it — the connection itself lands with the next control client.")
+            if (link.followUp.isNotEmpty()) {
+                ZkMuted(link.followUp)
+            }
+            if (link.state == LinkState.AWAITING_APPROVAL) {
+                ZkMuted(
+                    "The host is asking for a human: compare the 6-digit code " +
+                        "shown there with the one in your link, then approve.",
+                )
+            }
+            if (link.state == LinkState.FAILED && link.detail.isNotEmpty()) {
+                ZkSecondaryButton(text = "Try again", onClick = onValidatePairing)
+            }
         }
 
         ZkCard(title = "Pair with host") {
@@ -69,9 +84,9 @@ fun DevicesPage(
                 modifier = Modifier.fillMaxWidth(),
             )
             ZkPrimaryButton(
-                text = "Validate link",
+                text = if (link.busy) "Connecting…" else "Connect",
                 onClick = onValidatePairing,
-                enabled = pairUri.isNotBlank(),
+                enabled = pairUri.isNotBlank() && !link.busy,
             )
             if (pairResult != null) {
                 ZkMuted(pairResult)

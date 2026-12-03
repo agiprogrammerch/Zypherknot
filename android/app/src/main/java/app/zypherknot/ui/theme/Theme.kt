@@ -28,7 +28,8 @@ object ZkPalette {
     val Warm: Color = Color(0xFFFBE3CE)
     val CanvasLight: Color = Color(0xFFF6E4DB)
     val Ink: Color = Color(0xFF1F2937)
-    val Muted: Color = Color(0xFF6B7280)
+    /** Secondary ink — the same value the GNOME stylesheet uses. */
+    val Muted: Color = Color(0xFF4B5563)
     val CardLight: Color = Color(0xFFFFFFFF)
     val CardDark: Color = Color(0xFF262B33)
     val InkDark: Color = Color(0xFFF3F4F6)

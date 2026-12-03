@@ -17,6 +17,13 @@
     <!-- VIBRATE for find-my-device haptics (F19). -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Camera for the in-app pairing QR scanner (F: zxing-android-embedded).
+         Optional: a phone without a camera pairs by pasting the link instead. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
@@ -46,6 +53,16 @@
                 <data android:scheme="zypherknot" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <!-- In-app QR scanner (zxing). `tools:replace` keeps our install-time
+             theme while the library asks for a full-sensor orientation. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:stateNotNeeded="true"
+            android:theme="@style/Theme.Zypherknot"
+            tools:replace="android:screenOrientation" />
 
         <!-- M0.8: skeleton service so the notification channel, FGS type and
              lifecycle exist before features land. M1 turns this on. -->

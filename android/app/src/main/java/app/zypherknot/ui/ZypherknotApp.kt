@@ -178,7 +178,12 @@ private fun ZkRail(page: ZkPage, onSelect: (ZkPage) -> Unit) {
 /** The phone bar: the same five destinations, thumb-reachable. */
 @Composable
 private fun ZkBottomBar(page: ZkPage, onSelect: (ZkPage) -> Unit) {
-    NavigationBar {
+    // Translucent so the warm-to-mint canvas runs edge to edge, like the
+    // GNOME rail sitting on the gradient instead of on a grey panel.
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         for (destination in ZkPage.entries) {
             NavigationBarItem(
                 selected = page == destination,
