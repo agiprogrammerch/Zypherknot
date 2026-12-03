@@ -103,7 +103,8 @@ data class HostLink(
         append("the PC is awake and the Zypherknot app shows a pairing code; ")
         append("the phone is on the same Wi-Fi; ")
         append("and that the PC's address is still ${host ?: "the one in the link"} — ")
-        append("a PC with two networks (Wi-Fi + Ethernet) is reachable on only one of them.")
+        append("a PC with two networks (Wi-Fi + Ethernet) is reachable on only one of them; ")
+        append("or the PC's firewall — it must allow 47891/tcp (see 'sudo ufw allow zypherknot').")
     }
 }
 

@@ -200,6 +200,17 @@ fn fill_pair_card(container: &gtk::Box, response: &Value) {
     actions.append(&again);
     actions.append(&done);
     card_box.append(&actions);
+
+    // A host firewall is the usual reason a phone cannot connect at all;
+    // the .deb ships a ufw profile so the fix is one command.
+    let firewall = gtk::Label::new(Some(
+        "Phone can't connect? If this PC runs a firewall, allow Zypherknot: \
+         sudo ufw allow zypherknot",
+    ));
+    firewall.add_css_class("dim-label");
+    firewall.set_wrap(true);
+    firewall.set_halign(gtk::Align::Center);
+    card_box.append(&firewall);
     container.append(&card_box);
 }
 

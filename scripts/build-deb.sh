@@ -93,6 +93,13 @@ install -Dm644 "$ROOT/packaging/autostart/zypherknotd.desktop" \
                  "$STAGE/etc/xdg/autostart/zypherknotd.desktop"
 install -Dm644 "$ROOT/packaging/polkit/org.freedesktop.login1.rules" \
                  "$STAGE/usr/share/polkit-1/rules.d/org.freedesktop.login1.rules"
+# A ufw application profile, so a host with ufw active can open exactly the
+# three ports Zypherknot needs with one command:
+#     sudo ufw allow zypherknot
+# The rule is *not* enabled at install time: opening firewall ports is the
+# user's decision, and the clients say so when they cannot connect.
+install -Dm644 "$ROOT/packaging/ufw/zypherknot" \
+                 "$STAGE/etc/ufw/applications.d/zypherknot"
 install -Dm644 "$ROOT/README.md"  "$STAGE/usr/share/doc/$PKG/README.md"
 install -Dm644 "$ROOT/LICENSE"    "$STAGE/usr/share/doc/$PKG/copyright"
 
@@ -140,6 +147,12 @@ if [ "$1" = "configure" ]; then
   fi
   # GNOME Sessions also honour /etc/xdg/autostart on the next login.
   echo "  (XDG autostart entry installed for GNOME Sessions)"
+  # If the host runs ufw, phones cannot reach the control plane until the
+  # profile is allowed. Say so once, with the one command that fixes it.
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; then
+    echo "  ufw is active on this machine. To let phones connect, run:"
+    echo "    sudo ufw allow zypherknot"
+  fi
 fi
 EOF
 

@@ -80,6 +80,7 @@ class ZkStateTest {
         assert(hint.contains("192.168.31.237")) { "the hint names the address" }
         assert(hint.contains("same Wi-Fi")) { "the hint names the usual cause" }
         assert(hint.contains("two networks")) { "the hint names the multi-adapter case" }
+        assert(hint.contains("47891")) { "the hint names the port to allow" }
     }
 
     @Test

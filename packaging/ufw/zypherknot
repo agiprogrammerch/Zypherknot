@@ -1,0 +1,4 @@
+[zypherknot]
+title=Zypherknot LAN pairing
+description=Zypherknot links this PC with Android devices over the local network: the TLS control plane (pairing, clipboard, remote control), the data plane (file transfers), and mDNS discovery. Nothing leaves the LAN.
+ports=47891/tcp|47892/tcp|5353/udp
