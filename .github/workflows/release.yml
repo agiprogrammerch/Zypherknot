@@ -106,6 +106,19 @@ jobs:
       # lintDebug is the API-24 safety net (its NewApi check fails the build
       # when code calls an API above minSdk without a Build.VERSION guard);
       # test runs the pure-state unit tests that pin the UI model.
+      - name: Resolve the release tag
+        id: release
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          fi
+          version="${tag#v}"
+          code="$(printf '%s' "$version" | awk -F. '{printf "%d%03d%03d", $1, $2, $3}')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$code" >> "$GITHUB_OUTPUT"
+          echo "versionName=$version" >> "$GITHUB_OUTPUT"
+
       - name: Build APKs, lint, and run unit tests
         working-directory: android
         # Maven Central rate-limits (429) the first time a new dependency is
