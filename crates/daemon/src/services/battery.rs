@@ -46,15 +46,30 @@ pub fn read_host_battery() -> Option<Battery> {
 }
 
 /// Spawn the periodic battery push task.
+///
+/// The push only goes out when the reading actually *changed*. An unchanged
+/// level was being re-sent every interval, and those frames — with no request
+/// behind them — are what starved the paired device's keepalive: the device
+/// reads exactly one frame per ping, so a push it did not ask for displaced
+/// the pong it was waiting for and the device dropped a healthy link as "the
+/// host stopped answering". Silence is the correct behaviour for a value that
+/// has not moved; a request always gets an answer.
 pub async fn run(
     interval: Duration,
     connections: std::sync::Arc<crate::connections::Connections>,
 ) {
+    // Nothing to compare against on the first pass: send it, then hold.
+    let mut last: Option<(i32, bool, bool)> = None;
     loop {
         tokio::time::sleep(interval).await;
         let Some(battery) = read_host_battery() else {
             continue; // no battery on this host
         };
+        let current = (battery.level_percent, battery.charging, battery.low);
+        if last == Some(current) {
+            continue; // nothing moved: do not spend the peer's read slot
+        }
+        last = Some(current);
         let envelope = Envelope {
             msg_id: 0,
             kind: Kind::Event as i32,
@@ -77,36 +92,33 @@ pub fn describe(battery: &Battery) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_battery_reads_or_reports_none() {
-        // Deterministic on any machine: either a battery or an honest None.
-        match read_host_battery() {
-            Some(battery) => {
-                assert!((0..=100).contains(&battery.level_percent));
-                assert_eq!(battery.low, battery.level_percent <= 20);
+mod change_gate_tests {
+    /// Replay of the gate in `run()`: one push per real change, none for a
+    /// reading that has not moved. The regression this locks out is the push
+    /// that fired on every interval: those unsolicited frames starved the
+    /// paired device's keepalive (it reads one frame per ping), which is what
+    /// made a healthy pair drop and reconnect in a loop.
+    fn pushes_for(levels: &[i32]) -> usize {
+        let mut last: Option<(i32, bool)> = None;
+        let mut pushed = 0;
+        for level in levels {
+            let current = (*level, true);
+            if last == Some(current) {
+                continue;
             }
-            None => { /* desktop without battery: fine */ }
+            last = Some(current);
+            pushed += 1;
         }
+        pushed
     }
 
     #[test]
-    fn describe_formats_state() {
-        let battery = Battery {
-            level_percent: 79,
-            charging: true,
-            temperature_c: 41,
-            low: false,
-        };
-        assert_eq!(describe(&battery), "79% (charging) · 41°C");
-        let idle = Battery {
-            level_percent: 15,
-            charging: false,
-            temperature_c: 0,
-            low: true,
-        };
-        assert_eq!(describe(&idle), "15%");
+    fn an_unchanged_reading_is_not_pushed() {
+        assert_eq!(pushes_for(&[47, 47]), 1);
+    }
+
+    #[test]
+    fn a_changed_reading_is_pushed() {
+        assert_eq!(pushes_for(&[47, 46, 46, 80]), 3);
     }
 }

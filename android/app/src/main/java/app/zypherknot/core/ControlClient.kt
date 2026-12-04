@@ -349,12 +349,15 @@ class ControlClient(
         var nonce = 1L
         while (!stopping.get()) {
             try {
+                // One outstanding ping: a second one cannot be answered in
+                // order anyway, and it would let an unsolicited push look like
+                // progress. The pong we are waiting for is the only thing that
+                // clears the counter (see KeepaliveTracker).
                 val frame = Wire.frame(Wire.pingNonce(nonce))
                 out.write(frame)
                 out.flush()
                 bytesOut += Wire.PREFIX_BYTES + frame.size
                 tracker.sent(nonce)
-                nonce++
 
                 when (val read = Wire.readFrame(input)) {
                     is FrameRead.Closed -> {
@@ -372,19 +375,31 @@ class ControlClient(
                     is FrameRead.Frame -> {
                         bytesIn += Wire.PREFIX_BYTES + read.payload.size
                         val reply = Wire.parseReply(read.payload)
-                        if (!tracker.received(reply) && tracker.exhausted()) {
-                            Log.w(TAG, "no pong for ${tracker.sentNonce}; dropping the link")
-                            publishFailure(linked.host, LinkFailure.TIMEOUT, "host stopped answering pings", linked.port)
-                            return Outcome.RETRY
-                        }
-                        if (tracker.received(reply)) {
-                            post(
+                        when {
+                            // The answer we were waiting for: the link is alive.
+                            tracker.received(reply) -> post(
                                 linked.copy(
                                     bytesIn = bytesIn,
                                     bytesOut = bytesOut,
                                     pairedAtMs = linked.pairedAtMs,
                                 ),
                             )
+
+                            // Anything else the host chose to say (a battery
+                            // push, a clipboard event) is not a missed ping:
+                            // the peer is demonstrably awake. Read on without
+                            // touching the miss counter — otherwise the pushes
+                            // the daemon sends every 30 s would starve the pong
+                            // this loop is waiting for and drop a healthy link.
+                            reply is Incoming.Other -> {
+                                Log.v(TAG, "unsolicited frame while paired; link is alive")
+                            }
+
+                            tracker.exhausted() -> {
+                                Log.w(TAG, "no pong for ${tracker.sentNonce}; dropping the link")
+                                publishFailure(linked.host, LinkFailure.TIMEOUT, "host stopped answering pings", linked.port)
+                                return Outcome.RETRY
+                            }
                         }
                     }
                 }

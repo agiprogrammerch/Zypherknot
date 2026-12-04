@@ -158,4 +158,44 @@ class ControlPolicyTest {
         // ...but only hex counts as a fingerprint.
         assertFalse(pinMatches("zzdff11c46199b656fa03d3ba8723204f94bee62d313bbd115958c8f378c8d34", expected))
     }
+
+    /** The bug this locks out: the daemon pushes battery/clipboard frames into
+     *  the same socket every 30 s. Each one used to be read in place of the
+     *  pong, and each one counted as a missed ping, so a healthy link was
+     *  dropped as "host stopped answering" and reconnected forever — which is
+     *  exactly the crash loop a paired phone showed.
+     */
+    @Test
+    fun anUnsolicitedFrameNeverCountsAsAMissedPing() {
+        val tracker = KeepaliveTracker()
+        tracker.sent(1)
+        // The daemon pushes a Battery envelope (field 37) instead of a Pong.
+        val battery = Wire.varintField(1, 47) + Wire.varintField(2, 1)
+        val other = Incoming.Other(battery)
+        // The push is not our answer, and reading it must not grow the miss
+        // counter — that is the whole fix (the counter is what
+        // `exhausted()` reads, so an idle-but-chatty host stays connected).
+        assertFalse("a push is not the answer we asked for", tracker.received(other))
+        assertEquals("the miss counter must survive an unsolicited frame", 1, tracker.misses)
+        assertFalse("a chatty host is not a silent one", tracker.exhausted())
+    }
+
+    @Test
+    fun aRealPongClearsTheMissCounter() {
+        val tracker = KeepaliveTracker()
+        tracker.sent(9)
+        val pong = Incoming.Pong(nonce = 9)
+        assertTrue("the pong answers the ping we sent", tracker.received(pong))
+        assertEquals("the pong clears the miss counter", 0, tracker.misses)
+    }
+
+    @Test
+    fun silenceStillKillsTheLink() {
+        // An unanswered *ping* is still a miss: a peer that says nothing at
+        // all must be dropped.
+        val tracker = KeepaliveTracker()
+        tracker.sent(1)
+        tracker.sent(2)
+        assertTrue("two silent pongs mean the peer is gone", tracker.exhausted())
+    }
 }
