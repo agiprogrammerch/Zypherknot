@@ -215,19 +215,6 @@ fun ZkBadge(text: String, positive: Boolean) {
     }
 }
 
-/** A row of tiles. */
-@Composable
-fun ZkTileRow(tiles: List<Pair<String, String>>, modifier: Modifier = Modifier, onTile: (String) -> Unit) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        for ((glyph, label) in tiles) {
-            ZkTile(glyph = glyph, label = label, onClick = { onTile(label) })
-        }
-    }
-}
-
 /** A thin progress track with a teal fill (plain boxes: no library widget). */
 @Composable
 fun ZkProgress(percent: Int, modifier: Modifier = Modifier) {

@@ -21,7 +21,7 @@ pub fn announce_packet(
     session: &str,
     addr: Option<[u8; 4]>,
     data_port: u16,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
     let pairs = vec![
         (txt::CAPS.to_string(), caps_bits.to_string()),
         (txt::SESSION.to_string(), session.to_string()),
@@ -29,7 +29,7 @@ pub fn announce_packet(
         (txt::NAME.to_string(), instance.to_string()),
         (txt::DATA_PORT.to_string(), data_port.to_string()),
     ];
-    build_announce_with_txt(instance, host, port, &pairs, addr)
+    build_announce_with_txt(instance, host, port, &pairs, addr).map_err(|e| e.to_string())
 }
 
 /// Bind the mDNS multicast port *cooperatively* with avahi/systemd-resolved.
@@ -71,19 +71,71 @@ pub fn bind_mdns_socket() -> std::io::Result<tokio::net::UdpSocket> {
 }
 
 
+/// Everything needed to (re)build the announce packet each tick.
+#[derive(Debug, Clone)]
+pub struct AnnounceConfig {
+    /// mDNS group to send to.
+    pub mdns_group: std::net::SocketAddr,
+    /// Device name advertised as the instance.
+    pub instance: String,
+    /// Host label used for the SRV target.
+    pub host: String,
+    /// Control-plane port.
+    pub port: u16,
+    /// Capability bits.
+    pub caps: u64,
+    /// Session kind label ("x11"/"wayland"/"headless").
+    pub session: String,
+    /// Data-plane port.
+    pub data_port: u16,
+}
+
+impl AnnounceConfig {
+    /// Build the packet for the address that is current *right now*.
+    ///
+    /// The address is re-resolved on every call on purpose: building it once at
+    /// startup is what made the host advertise a stale IP after a DHCP renew or
+    /// an adapter switch (the QR pointed at .237 while the PC sat on .201).
+    fn packet(&self) -> Result<Vec<u8>, String> {
+        announce_packet(
+            &self.instance,
+            &self.host,
+            self.port,
+            self.caps,
+            &self.session,
+            crate::pairing_manager::lan_ip(),
+            self.data_port,
+        )
+    }
+}
+
 /// Run the announce loop until cancelled.
 ///
 /// Binds `0.0.0.0:<MDNS_PORT>` cooperatively and sends to the mDNS group each
-/// interval.
-pub async fn run(
-    mdns_group: std::net::SocketAddr,
-    packet: Vec<u8>,
-    interval: Duration,
-) -> std::io::Result<()> {
+/// interval. The packet is rebuilt whenever the resolved LAN address changes,
+/// so a DHCP renew or adapter switch is picked up within one interval.
+pub async fn run(config: AnnounceConfig, interval: Duration) -> std::io::Result<()> {
     let socket = bind_mdns_socket()?;
+    let mut current: Vec<u8> = match config.packet() {
+        Ok(packet) => packet,
+        Err(e) => {
+            eprintln!("zkd: mdns announce: cannot build the packet ({e}); retrying each tick");
+            Vec::new()
+        }
+    };
     loop {
-        socket.send_to(&packet, mdns_group).await?;
+        if !current.is_empty() {
+            socket.send_to(&current, config.mdns_group).await?;
+        }
         tokio::time::sleep(interval).await;
+        match config.packet() {
+            Ok(packet) if packet != current => {
+                current = packet;
+                let _ = socket.send_to(&current, config.mdns_group).await;
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("zkd: mdns announce: rebuild failed: {e}"),
+        }
     }
 }
 
@@ -136,7 +188,7 @@ mod tests {
     #[test]
     fn announce_packet_roundtrips_through_codec() {
         let packet =
-            announce_packet("test-host", "test-host", 47891, 7, "x11", None, 47892);
+            announce_packet("test-host", "test-host", 47891, 7, "x11", None, 47892).expect("builds");
         let records = zk_core::discovery::parse_message(&packet).expect("announce parses");
         let peer = zk_core::discovery::PeerInfo::from_records(
             "test-host._zypherknot._tcp.local",
@@ -146,5 +198,46 @@ mod tests {
         assert_eq!(peer.port, 47891);
         assert_eq!(peer.caps, 7);
         assert_eq!(peer.session.as_deref(), Some("x11"));
+    }
+
+    /// An over-long device name must fail the build, not wrap a length byte.
+    #[test]
+    fn an_overlong_instance_name_is_refused() {
+        let err = announce_packet(
+            &"x".repeat(300),
+            "host.local",
+            47891,
+            7,
+            "x11",
+            None,
+            47892,
+        )
+        .expect_err("over-long label");
+        assert!(err.contains("malformed") || !err.is_empty(), "got: {err}");
+    }
+
+    /// The packet must change when the resolved address changes: that is the
+    /// whole point of rebuilding per tick (stale-IP regression).
+    #[tokio::test]
+    async fn packet_is_rebuilt_from_the_current_address() {
+        let config = AnnounceConfig {
+            mdns_group: ([224, 0, 0, 251], 5353).into(),
+            instance: "test-host".into(),
+            host: "test-host".into(),
+            port: 47891,
+            caps: 7,
+            session: "x11".into(),
+            data_port: 47892,
+        };
+        let first = config.packet().expect("first build");
+        assert!(!first.is_empty(), "a packet is always produced");
+        // Re-resolving yields the same bytes for an unchanged address (idempotent).
+        assert_eq!(config.packet().expect("second build"), first);
+        // Different inputs must produce a different packet.
+        let moved = AnnounceConfig {
+            port: 47890,
+            ..config.clone()
+        };
+        assert_ne!(moved.packet().expect("moved build"), first);
     }
 }

@@ -35,10 +35,15 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="31">
 
+        <!-- launchMode="singleTop": without it every zypherknot://pair?... tap
+             started a SECOND MainActivity, so onNewIntent never ran and the
+             back stack gained a duplicate of the whole app. With it the link
+             is delivered to the instance that is already there. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.Zypherknot">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -51,6 +56,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="zypherknot" android:host="pair" />
+            </intent-filter>
+
+            <!-- Page deep links: zypherknot://ui/<page> (ZkPage.named). -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="zypherknot" android:host="ui" />
             </intent-filter>
         </activity>
 
@@ -65,8 +78,9 @@
             android:theme="@style/Theme.Zypherknot"
             tools:replace="android:screenOrientation,android:theme" />
 
-        <!-- M0.8: skeleton service so the notification channel, FGS type and
-             lifecycle exist before features land. M1 turns this on. -->
+        <!-- The always-on client connection: owns the control socket, a
+             WifiLock and the foreground notification, so the link survives
+             rotation, screen-off and the Activity being finished. -->
         <service
             android:name=".ZypherknotService"
             android:enabled="true"

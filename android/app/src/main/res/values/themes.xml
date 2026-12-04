@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Platform theme for the window background before Compose is up. Parent is
+     the platform Material theme (API 24-safe, no AppCompat dependency); the
+     values-night variant keeps the same (light) window background. -->
 <resources>
-    <!-- Minimal platform theme for the window background before Compose is up.
-         Parent is the platform Material theme (API 24-safe, no AppCompat
-         dependency); the values-night variant supplies the dark background. -->
     <style name="Theme.Zypherknot" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/background_light</item>
+        <item name="android:windowBackground">@color/zk_window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
     </style>
 </resources>

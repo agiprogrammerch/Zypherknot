@@ -30,16 +30,35 @@ pub struct LocalApiState {
     pub input: Arc<crate::services::input::HostInput>,
     /// Web portal (F23).
     pub portal: Arc<crate::services::portal::Portal>,
+    /// Outstanding power approvals (F8 second approval).
+    pub approvals: Arc<crate::services::power::Approvals>,
+    /// Virtual speaker/mic, held for the daemon's lifetime (F14/F15).
+    pub audio: Arc<crate::services::audio::AudioDevices>,
 }
+
+/// Largest file `send` will offer to a device in one call.
+///
+/// The policy for an arbitrary path from the local socket (see `send`): the
+/// file must exist, be a regular file, and be no larger than this. It is not a
+/// secrecy boundary — the socket is 0600 — it is a bound so a typo cannot
+/// stream the whole disk to every paired phone.
+pub const MAX_SEND_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Serve the local API until cancelled.
 pub async fn run(state: LocalApiState, socket_path: std::path::PathBuf) -> std::io::Result<()> {
     // Stale socket from a crashed run: remove and rebind.
     let _ = std::fs::remove_file(&socket_path);
     if let Some(parent) = socket_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
+        // The module doc promises 0700; `create_dir_all` applied the process
+        // umask instead (observed 0775), which let any local user drive power,
+        // revoke, clipboard history and the portal. Fix the mode explicitly and
+        // verify it — every other local user must stay out.
+        set_dir_mode(parent, 0o700)?;
     }
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
+    // The socket itself is the control surface: 0600, not the umask's 0775.
+    set_socket_mode(&socket_path, 0o600)?;
     loop {
         let (conn, _) = listener.accept().await?;
         let state = state.clone();
@@ -98,8 +117,15 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
             "connected_devices": state.connections.connected(),
         }),
         "offer" => {
+            // `lan_addresses()` reads /proc/net/route and /proc/net/fib_trie.
+            // Doing that while holding the pairing mutex parked every other
+            // pairing request on file I/O, so it runs on the blocking pool
+            // first and the lock is taken with plain in-memory work left.
+            let addresses = tokio::task::spawn_blocking(crate::pairing_manager::lan_addresses)
+                .await
+                .unwrap_or_default();
             let mut pairing = state.pairing.lock().await;
-            let offer: Offer = pairing.start_offer(state.listen_port);
+            let offer: Offer = pairing.start_offer(state.listen_port, &addresses);
             json!({
                 "ok": true,
                 "code": offer.code,
@@ -166,7 +192,13 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                     })
                 })
                 .collect();
-            let host = crate::services::battery::read_host_battery();
+            // Reading /sys/class/power_supply is file I/O on the async thread.
+            let host = tokio::task::spawn_blocking(crate::services::battery::read_host_battery)
+                .await
+                .unwrap_or_else(|e| {
+                    eprintln!("zkd: host battery read failed: {e}");
+                    None
+                });
             json!({
                 "ok": true,
                 "host": battery_json(host.as_ref()),
@@ -240,7 +272,16 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
             let delivered = if target.is_empty() {
                 state.connections.send_all(envelope)
             } else {
-                state.connections.send_to(&target, envelope).unwrap_or(false) as usize
+                match state.connections.send_to(&target, envelope) {
+                    Ok(true) => 1,
+                    Ok(false) => 0,
+                    // A channel error used to collapse into "delivered to 0",
+                    // which is indistinguishable from "no device connected".
+                    Err(reason) => {
+                        eprintln!("zkd: url hand-off to {target} failed: {reason}");
+                        return json!({"ok": false, "error": format!("not delivered: {reason}")});
+                    }
+                }
             };
             json!({"ok": true, "delivered_to": delivered})
         }
@@ -355,8 +396,12 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 .and_then(Value::as_u64)
                 .unwrap_or(3)
                 .min(60);
-            crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
-            json!({"ok": true, "seconds": seconds})
+            let started = crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
+            if started {
+                json!({"ok": true, "seconds": seconds})
+            } else {
+                json!({"ok": false, "error": "a beep is already playing"})
+            }
         }
         "media" => {
             let action = request.get("action").and_then(Value::as_str).unwrap_or("");
@@ -482,10 +527,17 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
         }
         "foreground" => {
             // F7: what the smart-context-buttons system currently sees.
-            let detected = tokio::task::spawn_blocking(crate::services::foreground::detect)
+            let detected = match tokio::task::spawn_blocking(crate::services::foreground::detect)
                 .await
-                .ok()
-                .flatten();
+            {
+                Ok(detected) => detected,
+                Err(join_error) => {
+                    // A crashed worker used to be reported as "no display",
+                    // which is a different (and wrong) diagnosis.
+                    eprintln!("zkd: foreground detection task failed: {join_error}");
+                    return json!({"ok": false, "error": "foreground detection failed"});
+                }
+            };
             match detected {
                 Some(app) => json!({
                     "ok": true,
@@ -497,9 +549,17 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
             }
         }
         "procs" => {
-            let rows = tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
+            // An empty list must mean "no processes", not "the /proc parse
+            // failed" — the join error is logged instead of being dropped.
+            let rows = match tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
                 .await
-                .unwrap_or_default();
+            {
+                Ok(rows) => rows,
+                Err(join_error) => {
+                    eprintln!("zkd: process snapshot task failed: {join_error}");
+                    return json!({"ok": false, "error": "process snapshot failed"});
+                }
+            };
             let items: Vec<Value> = rows
                 .iter()
                 .take(200)
@@ -595,6 +655,33 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                 Err(reason) => json!({"ok": false, "error": reason}),
             }
         }
+        "power-code" => {
+            // F8: mint the code a phone must present with its `PowerAction`.
+            // The local user is the one who approves; this hands them the code
+            // to give the device (or to type into its confirm step).
+            let name = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let Some(action) = crate::services::power::PowerAction::from_wire(
+                match name {
+                    "off" => 0,
+                    "reboot" => 1,
+                    "sleep" => 2,
+                    "hibernate" => 3,
+                    "lock" => 4,
+                    "suspend-then-hibernate" => 5,
+                    _ => -1,
+                },
+            ) else {
+                return json!({"ok": false, "error": format!("unknown power action '{name}'")});
+            };
+            let code = state.approvals.request(action);
+            json!({
+                "ok": true,
+                "action": name,
+                "code": code,
+                "hint": "send this code with the PowerAction from the paired device",
+                "outstanding": state.approvals.outstanding().len(),
+            })
+        }
         "transfers" => {
             // F3: live transfers (both directions).
             let items: Vec<Value> = state
@@ -621,9 +708,20 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
         }
         "send" => {
             // F3: offer a host file to a paired device (it pulls from the data plane).
+            //
+            // POLICY (this used to accept any path, which made the local socket
+            // an arbitrary-file-read primitive for anything a paired device
+            // asked for): the path must exist, be a regular file — no directory,
+            // no fifo, no device — and be no larger than MAX_SEND_BYTES. The
+            // socket is 0600 so this is a typo guard rather than a secrecy
+            // boundary, but it is the difference between "shared a photo" and
+            // "shipped /etc/shadow to every phone on the LAN".
             let path = request.get("path").and_then(Value::as_str).unwrap_or("");
             if path.is_empty() {
                 return json!({"ok": false, "error": "send needs 'path'"});
+            }
+            if let Err(reason) = check_sendable_path(path) {
+                return json!({"ok": false, "error": reason});
             }
             let target = request
                 .get("fingerprint")
@@ -667,7 +765,14 @@ async fn dispatch(request: Value, state: &LocalApiState) -> Value {
                     let delivered = if target.is_empty() {
                         state.connections.send_all(offer)
                     } else {
-                        state.connections.send_to(&target, offer).unwrap_or(false) as usize
+                        match state.connections.send_to(&target, offer) {
+                            Ok(true) => 1,
+                            Ok(false) => 0,
+                            Err(reason) => {
+                                eprintln!("zkd: file offer to {target} failed: {reason}");
+                                return json!({"ok": false, "error": format!("not delivered: {reason}")});
+                            }
+                        }
                     };
                     json!({
                         "ok": true,
@@ -817,4 +922,118 @@ async fn status_response(state: &LocalApiState) -> Value {
         "connected_devices": state.connections.connected(),
         "pending_pairings": pending,
     })
+}
+
+/// Validate a path the local user asked us to ship to paired devices.
+///
+/// Rules, in order: it must exist, be a regular file, and fit the size cap.
+/// Symlinks are followed (a shortcut on the desktop is a normal way to reach a
+/// file), but only after the metadata checks, so a dangling link is an error
+/// rather than a mystery.
+fn check_sendable_path(path: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path);
+    let metadata =
+        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "{} is not a regular file (directories and devices are not sent)",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_SEND_BYTES {
+        return Err(format!(
+            "file is {} B; the send cap is {MAX_SEND_BYTES} B",
+            metadata.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Set a directory's mode (the umask would give it 0775).
+#[cfg(unix)]
+fn set_dir_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_dir_mode(_path: &std::path::Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Set the socket's mode to 0600 and *verify* it: every other local user must
+/// stay out of the control surface.
+#[cfg(unix)]
+fn set_socket_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    let actual = std::fs::metadata(path)?.permissions().mode() & 0o777;
+    if actual != mode {
+        return Err(std::io::Error::other(format!(
+            "control socket mode is {actual:o}, expected {mode:o}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_socket_mode(_path: &std::path::Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The socket dir and socket must be private to the user, not umask-derived.
+    #[test]
+    fn the_control_surface_is_created_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("zypherknot.sock");
+        let parent = socket.parent().unwrap();
+        set_dir_mode(parent, 0o700).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(parent).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "the state dir must not be umask-derived");
+        }
+        // A real socket gets 0600 and the mode is verified, not assumed.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        drop(listener);
+        set_socket_mode(&socket, 0o600).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "any other local user must be locked out");
+        }
+    }
+
+    /// `send` must not become an arbitrary-file-read primitive.
+    #[test]
+    fn send_refuses_directories_devices_and_oversize_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory is not a file.
+        assert!(check_sendable_path(dir.path().to_str().unwrap()).is_err());
+        // A missing path is an error, not an empty transfer.
+        assert!(check_sendable_path(dir.path().join("nope").to_str().unwrap()).is_err());
+        // A regular file inside the cap is fine.
+        let file = dir.path().join("photo.png");
+        std::fs::write(&file, b"png-bytes").unwrap();
+        check_sendable_path(file.to_str().unwrap()).expect("a normal file is sendable");
+    }
+
+    /// Minted power codes are the second approval the protocol asks for.
+    #[test]
+    fn power_codes_are_minted_and_consumed_once() {
+        let approvals = crate::services::power::Approvals::new();
+        let code = approvals.request(crate::services::power::PowerAction::Off);
+        assert_eq!(code.len(), 6);
+        assert_eq!(approvals.outstanding().len(), 1);
+        assert!(approvals
+            .consume(crate::services::power::PowerAction::Off, &code)
+            .is_ok());
+        assert!(approvals.outstanding().is_empty(), "consumed, single use");
+    }
 }

@@ -22,8 +22,8 @@ import app.zypherknot.ui.ZkTextField
  * Notifications — "Phone notifications on your desktop".
  *
  * Notification relay needs the control client (M1) and notification access;
- * until both are in place this page explains the feature and offers the
- * permission it depends on.
+ * until both are in place this page explains the feature, offers the permission
+ * it depends on, and says plainly that nothing is being forwarded yet.
  */
 @Composable
 fun NotificationsPage(
@@ -37,7 +37,7 @@ fun NotificationsPage(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ZkSectionTitle("Notifications")
 
-        ZkCard(title = "From your phone", subtitle = "Notifications are mirrored to the linked desktop.") {
+        ZkCard(title = "From your phone", subtitle = "Notifications will be mirrored to the linked desktop.") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ZkBadge(if (listenerEnabled) "on" else "off", positive = listenerEnabled)
                 ZkMuted(
@@ -46,6 +46,7 @@ fun NotificationsPage(
                 )
             }
             ZkPrimaryButton(text = "Grant notification access", onClick = onOpenNotificationAccess)
+            ZkMuted("Access is granted, but mirroring itself arrives with M1.")
         }
 
         ZkCard(title = "Send a test notification") {
@@ -67,7 +68,7 @@ fun NotificationsPage(
         }
 
         ZkCard(title = "Rules") {
-            ZkInfoRow("Relay", if (link.connected) "armed" else "waiting for a host")
+            ZkInfoRow("Relay", "waiting for M1")
             ZkMuted("Nothing is collected; notifications are forwarded, never stored.")
         }
     }

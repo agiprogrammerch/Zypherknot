@@ -93,14 +93,77 @@ class ZkStateTest {
     fun anUnreachableHostExplainsWhatToCheck() {
         val link = HostLink(
             host = "192.168.31.237",
+            port = 47891,
             state = LinkState.FAILED,
             detail = "failed connect to /192.168.31.237 (port 47891) after 8000ms",
         )
-        val hint = link.unreachableHint()
-        assert(hint.contains("192.168.31.237")) { "the hint names the address" }
-        assert(hint.contains("same Wi-Fi")) { "the hint names the usual cause" }
-        assert(hint.contains("two networks")) { "the hint names the multi-adapter case" }
-        assert(hint.contains("47891")) { "the hint names the port to allow" }
+        val facts = link.unreachableFacts()
+        assertEquals("192.168.31.237", facts.host)
+        // The port the link actually named, not the product default.
+        assertEquals(47891, facts.port)
+    }
+
+    @Test
+    fun theUnreachableHintNamesThePortTheLinkUsed() {
+        // A PC that publishes a non-default port must be told *that* port, not
+        // 47891, or the firewall advice is wrong.
+        val link = HostLink(host = "10.0.0.9", port = 51234, state = LinkState.FAILED)
+        assertEquals(51234, link.unreachableFacts().port)
+        // A link that never carried one falls back to the protocol default.
+        val bare = HostLink(host = "10.0.0.9")
+        assertEquals(DEFAULT_CONTROL_PORT, bare.unreachableFacts().port)
+        assertEquals(47891, DEFAULT_CONTROL_PORT)
+    }
+
+    @Test
+    fun theStatsLineIsEmptyUntilALinkExists() {
+        assertEquals("", linkStatsLabel(HostLink(), 1_700_000_000_000L))
+    }
+
+    @Test
+    fun theStatsLineReportsRealTransferVolumesAndAge() {
+        val link = HostLink(
+            connected = true,
+            host = "studio",
+            state = LinkState.CONNECTED,
+            pairedAtMs = 1_700_000_000_000L - 120_000,
+            bytesOut = 3 * 1024,
+            bytesIn = 5 * 1024 * 1024,
+        )
+        assertEquals(
+            "3.0 KB sent · 5.0 MB received · paired 2m ago",
+            linkStatsLabel(link, 1_700_000_000_000L),
+        )
+    }
+
+    @Test
+    fun aPairingLinkIsClassifiedForTheUi() {
+        val ready = pairingNotice(
+            "zypherknot://pair?h=10.0.0.2&p=47891&fp=${"a".repeat(64)}&c=123456",
+        )
+        assertTrue(ready is PairingNotice.Ready)
+        assertTrue((ready as PairingNotice.Ready).summary.contains("10.0.0.2:47891"))
+
+        assertEquals(PairingNotice.Empty, pairingNotice("   "))
+        assertTrue(pairingNotice("http://pair?h=1") is PairingNotice.Rejected)
+        assertTrue(
+            pairingNotice("zypherknot://pair?h=10.0.0.2&p=47891&fp=short&c=123456")
+                is PairingNotice.Rejected,
+        )
+    }
+
+    @Test
+    fun aFailureKindIsCarriedOnTheLink() {
+        // The UI needs the typed reason to produce one honest sentence; the raw
+        // socket text is detail only.
+        val failed = HostLink(
+            host = "10.0.0.9",
+            port = 47891,
+            state = LinkState.FAILED,
+            failure = LinkFailure.TLS_PIN,
+        )
+        assertEquals(LinkFailure.TLS_PIN, failed.failure)
+        assertFalse(failed.busy)
     }
 
     @Test

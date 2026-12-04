@@ -27,7 +27,7 @@ Budgets are ceilings, not targets. CI reports RSS (`VmHWM`) and fails on regress
 3. **Bounded everything.** Every queue, buffer, and history is capacity-capped:
    - frame pool (reused buffers, never malloc-per-frame),
    - `tokio::sync::mpsc::channel(N)` with explicit N, never unbounded,
-   - clipboard history: 50 items, images capped at 8 MB, old entries evicted,
+   - clipboard history: 50 items, each entry capped at 2 MiB (`CLIP_IMAGE_MAX_BYTES`) and the whole history capped at 8 MiB (`HISTORY_TOTAL_BYTES`), oldest evicted first,
    - file transfer: streaming chunked I/O, never whole-file buffers.
 4. **Streaming media, never frame-stash.** Capture → encode → send as a
    pipeline with bounded buffers in between; no accumulation queues.

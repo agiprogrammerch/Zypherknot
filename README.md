@@ -69,7 +69,8 @@ git tag v1.0.1 && git push origin v1.0.1
 - `zypherknot_<version>_amd64.deb` — daemon + GNOME client (GTK4/libadwaita)
 - `app-release-unsigned.apk` — the Android client, release build (unsigned until signing secrets are added; the debug APK stays a workflow artifact)
 
-The design language both clients share is pinned in `docs/DESIGN.md`; pairing
+The design language both clients share is pinned in `docs/DESIGN.md`; what
+changed in each release is in `docs/CHANGELOG.md`; pairing
 is QR-first (the host shows the QR, the phone app scans it).
 
 The logo is generated, not hand-copied: `assets/logo/render.py` renders the

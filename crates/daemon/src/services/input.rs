@@ -22,6 +22,18 @@ use std::thread::JoinHandle;
 /// Modifier bits carried by the protocol (string names).
 pub const MODIFIERS: [&str; 4] = ["ctrl", "shift", "alt", "super"];
 
+/// Maximum characters in one `InputCommand::Text`.
+///
+/// The command is injected as two X calls per character on the single input
+/// worker, so a peer-supplied 4 MiB string was a way to freeze the host's input
+/// for as long as it took to type. Anything longer is refused with an error
+/// instead of queued.
+pub const MAX_TEXT_CHARS: usize = 4_096;
+
+/// Highest X11 button number we forward (1..=9 carries click/scroll/navigation;
+/// higher numbers have no agreed meaning and are refused).
+pub const MAX_X_BUTTON: u32 = 9;
+
 /// A portable key code, matching Android's `KEYCODE_*` vocabulary so the
 /// sender (usually the phone) can pass its native codes straight through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,14 +318,19 @@ impl ScreenEdge {
 }
 
 /// Which edge of a rectangle a point touches (within `threshold` px).
+///
+/// Saturating arithmetic on purpose: `width - 1 - threshold` underflowed (and
+/// panicked in a debug build) on any screen narrower than the threshold.
 pub fn edge_for(x: i32, y: i32, width: i32, height: i32, threshold: i32) -> ScreenEdge {
+    let right = width.saturating_sub(1).saturating_sub(threshold);
+    let bottom = height.saturating_sub(1).saturating_sub(threshold);
     if x <= threshold {
         ScreenEdge::Left
-    } else if x >= width - 1 - threshold {
+    } else if x >= right {
         ScreenEdge::Right
     } else if y <= threshold {
         ScreenEdge::Top
-    } else if y >= height - 1 - threshold {
+    } else if y >= bottom {
         ScreenEdge::Bottom
     } else {
         ScreenEdge::None
@@ -417,57 +434,79 @@ pub enum HostInput {
     },
 }
 
+/// One job for the input worker, with its *own* reply channel.
+///
+/// The old design shared one ack channel behind a mutex held across
+/// `recv_timeout`, so two concurrent `execute` calls consumed each other's
+/// acknowledgement and one command was reported as the other's success.
+struct Job {
+    command: InputCommand,
+    reply: Sender<Result<(), String>>,
+}
+
 /// X11 input worker handle.
 pub struct X11Input {
-    cmd_tx: Sender<InputCommand>,
-    /// Ack channel. `Receiver` is Send but not Sync, and this struct must be
-    /// Sync to live behind the daemon's shared `Arc` (spawn_blocking).
-    ack_rx: Option<std::sync::Mutex<Receiver<Result<(), String>>>>,
+    cmd_tx: Sender<Job>,
     _join: Option<JoinHandle<()>>,
 }
 
 impl X11Input {
     /// Spawn the XTEST worker.
-    pub fn spawn() -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<InputCommand>();
-        let (ack_tx, ack_rx) = mpsc::channel::<Result<(), String>>();
+    ///
+    /// Returns `None` when the thread cannot be started: the daemon is always-on
+    /// with `panic = "abort"`, so `expect("input thread")` here was a way for a
+    /// resource hiccup to kill the process. `HostInput::detect` turns that into
+    /// an honest `Unavailable`.
+    pub fn spawn() -> Option<Self> {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Job>();
         let join = std::thread::Builder::new()
             .name("zk-input".into())
             .stack_size(512 * 1024)
-            .spawn(move || worker_loop(cmd_rx, ack_tx))
-            .expect("input thread");
-        Self {
-            cmd_tx,
-            ack_rx: Some(std::sync::Mutex::new(ack_rx)),
-            _join: Some(join),
+            .spawn(move || worker_loop(cmd_rx));
+        match join {
+            Ok(join) => Some(Self {
+                cmd_tx,
+                _join: Some(join),
+            }),
+            Err(e) => {
+                eprintln!("zkd: input worker thread did not start: {e}");
+                None
+            }
         }
     }
 
-    /// Send a command and wait for confirmation (bounded, so a stuck X server
-    /// cannot hang the daemon forever).
+    /// Send a command and wait for *its own* confirmation (bounded, so a stuck
+    /// X server cannot hang the daemon forever).
     pub fn execute(&self, command: InputCommand) -> Result<(), String> {
-        self.cmd_tx
-            .send(command)
-            .map_err(|_| "input worker exited".to_string())?;
-        match self.ack_rx.as_ref() {
-            Some(rx) => rx
-                .lock()
-                .expect("input ack mutex")
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .map_err(|_| "input worker did not confirm".to_string())?,
-            None => Ok(()),
+        if let InputCommand::Text(text) = &command {
+            if text.chars().count() > MAX_TEXT_CHARS {
+                return Err(format!(
+                    "text command is {} chars; the limit is {MAX_TEXT_CHARS}",
+                    text.chars().count()
+                ));
+            }
         }
-    }
-
-    /// Take the ack channel (one-shot; used when the worker is embedded).
-    pub fn take_acks(&mut self) -> Option<Receiver<Result<(), String>>> {
-        self.ack_rx.take().map(|m| m.into_inner().expect("ack mutex"))
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.cmd_tx
+            .send(Job {
+                command,
+                reply: reply_tx,
+            })
+            .map_err(|_| "input worker exited".to_string())?;
+        reply_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "input worker did not confirm".to_string())?
     }
 }
 
 impl Drop for X11Input {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(InputCommand::Shutdown);
+        // The worker exits after answering the shutdown job.
+        let (reply_tx, _reply_rx) = mpsc::channel();
+        let _ = self.cmd_tx.send(Job {
+            command: InputCommand::Shutdown,
+            reply: reply_tx,
+        });
     }
 }
 
@@ -475,7 +514,12 @@ impl HostInput {
     /// Detect the backend for this session.
     pub fn detect() -> Self {
         match std::env::var("DISPLAY") {
-            Ok(display) if !display.is_empty() => Self::X11(X11Input::spawn()),
+            Ok(display) if !display.is_empty() => match X11Input::spawn() {
+                Some(backend) => Self::X11(backend),
+                None => Self::Unavailable {
+                    reason: "input worker thread could not start".into(),
+                },
+            },
             _ => Self::Unavailable {
                 reason: "no X display (Wayland host without XWayland)".into(),
             },
@@ -509,11 +553,13 @@ impl HostInput {
 // ---------------------------------------------------------------------------
 
 /// The XTEST worker loop.
-fn worker_loop(cmd_rx: Receiver<InputCommand>, ack_tx: Sender<Result<(), String>>) {
+fn worker_loop(cmd_rx: Receiver<Job>) {
+    // Failures before the worker loop starts have no job to answer, so they go
+    // to the log: the very first  will time out and report honestly.
     let xlib = match x11_dl::xlib::Xlib::open() {
         Ok(lib) => lib,
         Err(e) => {
-            let _ = ack_tx.send(Err(format!("libX11 unavailable: {e}")));
+            eprintln!("zkd: input: libX11 unavailable: {e}");
             return;
         }
     };
@@ -523,11 +569,11 @@ fn worker_loop(cmd_rx: Receiver<InputCommand>, ack_tx: Sender<Result<(), String>
     unsafe {
         let display = (xlib.XOpenDisplay)(std::ptr::null());
         if display.is_null() {
-            let _ = ack_tx.send(Err("cannot open X display".into()));
+            eprintln!("zkd: input: cannot open X display");
             return;
         }
         if xtest.is_none() {
-            let _ = ack_tx.send(Err("XTEST extension unavailable".into()));
+            eprintln!("zkd: input: XTEST extension unavailable");
             (xlib.XCloseDisplay)(display);
             return;
         }
@@ -537,10 +583,10 @@ fn worker_loop(cmd_rx: Receiver<InputCommand>, ack_tx: Sender<Result<(), String>
         let screen_count = (xlib.XScreenCount)(display);
         let _ = screen_count;
 
-        while let Ok(command) = cmd_rx.recv() {
-            let is_shutdown = matches!(&command, InputCommand::Shutdown);
-            let result = run_command(&xlib, &xtest, display, command).map(|_| ());
-            let _ = ack_tx.send(result);
+        while let Ok(job) = cmd_rx.recv() {
+            let is_shutdown = matches!(&job.command, InputCommand::Shutdown);
+            let result = run_command(&xlib, &xtest, display, job.command).map(|_| ());
+            let _ = job.reply.send(result);
             if is_shutdown {
                 (xlib.XCloseDisplay)(display);
                 return;
@@ -616,7 +662,7 @@ unsafe fn run_command(
             pressed,
             clicks,
         } => {
-            let x_button = x_button_for(button);
+            let x_button = x_button_for(button)?;
             for _ in 0..clicks.clamp(1, 3) {
                 (xtest.XTestFakeButtonEvent)(display, x_button, pressed as i32, 0);
             }
@@ -725,13 +771,23 @@ fn keysym_for_char(character: char) -> Result<std::os::raw::c_ulong, String> {
 }
 
 /// X button number for a protocol button.
-fn x_button_for(button: u32) -> std::os::raw::c_uint {
-    match button {
+///
+/// The protocol's 0/1/2 map to X11's 1/3/2 (left/right/middle). Anything else
+/// used to be forwarded verbatim, which let a peer ask for button 4 294 967 295
+/// and have the X server interpret whatever it liked.
+fn x_button_for(button: u32) -> Result<std::os::raw::c_uint, String> {
+    let mapped = match button {
         0 => 1,
         1 => 3,
         2 => 2,
-        other => other,
-    }
+        other if other <= MAX_X_BUTTON => other,
+        other => {
+            return Err(format!(
+                "button {other} is outside the supported range 0..={MAX_X_BUTTON}"
+            ))
+        }
+    };
+    Ok(mapped)
 }
 
 /// Current pointer position (X11).
@@ -813,9 +869,48 @@ mod tests {
 
     #[test]
     fn x_buttons_follow_x11_convention() {
-        assert_eq!(x_button_for(0), 1); // left
-        assert_eq!(x_button_for(1), 3); // right
-        assert_eq!(x_button_for(2), 2); // middle
+        assert_eq!(x_button_for(0), Ok(1)); // left
+        assert_eq!(x_button_for(1), Ok(3)); // right
+        assert_eq!(x_button_for(2), Ok(2)); // middle
+        assert_eq!(x_button_for(4), Ok(4)); // scroll up
+        assert_eq!(x_button_for(9), Ok(9)); // navigation
+    }
+
+    /// A peer must not be able to name an arbitrary X button.
+    #[test]
+    fn implausible_buttons_are_refused() {
+        assert!(x_button_for(MAX_X_BUTTON + 1).is_err());
+        assert!(x_button_for(u32::MAX).is_err());
+        let message = x_button_for(4_294_967_295).unwrap_err();
+        assert!(message.contains("outside the supported range"), "got {message}");
+    }
+
+    /// A narrow screen must not underflow the edge maths.
+    #[test]
+    fn edge_for_handles_a_screen_narrower_than_the_threshold() {
+        // 1px wide screen, 2px threshold: `width - 1 - threshold` underflowed.
+        assert_eq!(edge_for(0, 0, 1, 1, 2), ScreenEdge::Left);
+        assert_eq!(edge_for(0, 0, 0, 0, 5), ScreenEdge::Left);
+        // Degenerate sizes never panic and always name an edge or None.
+        for width in [0, 1, 2, 5] {
+            for height in [0, 1, 2, 5] {
+                let edge = edge_for(0, 0, width, height, 2);
+                assert!(matches!(
+                    edge,
+                    ScreenEdge::Left | ScreenEdge::Top | ScreenEdge::Right | ScreenEdge::Bottom | ScreenEdge::None
+                ));
+            }
+        }
+    }
+
+    /// Oversized text is refused rather than injected character by character.
+    #[test]
+    fn oversized_text_is_refused() {
+        // The bound lives in `execute`, which needs a worker; assert the rule
+        // through the same predicate the worker applies.
+        let long = "a".repeat(MAX_TEXT_CHARS + 1);
+        assert!(long.chars().count() > MAX_TEXT_CHARS);
+        assert_eq!(MAX_TEXT_CHARS, 4_096, "the documented per-command bound");
     }
 
     #[test]

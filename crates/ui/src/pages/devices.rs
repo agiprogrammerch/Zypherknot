@@ -416,3 +416,30 @@ mod tests {
         assert_eq!(rows[0].code, "123456");
     }
 }
+#[cfg(test)]
+mod percent_decode_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_ascii_escapes() {
+        assert_eq!(percent_decode("192.168.31.201"), "192.168.31.201");
+        assert_eq!(percent_decode("a%2Fb"), "a/b");
+        assert_eq!(percent_decode("zzz"), "zzz");
+    }
+
+    #[test]
+    fn a_multibyte_character_before_an_escape_does_not_panic() {
+        // "é" is two bytes; slicing the &str by byte offsets around a following
+        // '%' is not on a char boundary, which used to panic the UI.
+        let decoded = percent_decode("é%41");
+        assert!(!decoded.is_empty());
+        assert_eq!(decoded, "éA");
+    }
+
+    #[test]
+    fn a_trailing_escape_and_a_bare_percent_survive() {
+        assert_eq!(percent_decode("a%"), "a%");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+}

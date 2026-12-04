@@ -21,6 +21,13 @@ use zk_core::transfer::{self, ReceiveAccounting};
 /// Transfer offers expire after this long.
 const OFFER_TTL: Duration = Duration::from_secs(120);
 
+/// How long a *partially received* transfer may sit unfinished.
+///
+/// Strictly larger than [`OFFER_TTL`]: a real transfer of a large file can idle
+/// for a while (a phone that lost Wi-Fi and came back), but "forever" is what
+/// leaked the registry entry and its `.part` file.
+const PARTIAL_TTL: Duration = Duration::from_secs(30 * 60);
+
 /// Direction of a transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -59,11 +66,14 @@ pub struct Transfer {
 
 impl Transfer {
     /// Progress as a percentage (0..=100).
+    ///
+    /// A transfer that declares no size (0 bytes) is *complete* by definition:
+    /// `0 of 0` is 100 %, not a division by zero.
     pub fn percent(&self) -> u8 {
-        match self.size.checked_div(1) {
-            Some(0) | None => 100,
-            Some(_) => ((self.received.min(self.size) * 100) / self.size) as u8,
+        if self.size == 0 {
+            return 100;
         }
+        ((self.received.min(self.size).saturating_mul(100)) / self.size) as u8
     }
 }
 
@@ -187,7 +197,7 @@ impl TransferService {
         let mut all: Vec<Transfer> = self
             .transfers
             .lock()
-            .expect("transfer mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
@@ -200,18 +210,56 @@ impl TransferService {
         self.transfers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
-    /// Drop expired offers that never started.
+    /// Drop expired offers that never started *and* abandoned partials.
+    ///
+    /// `received > 0` used to make a transfer immortal: a peer that streamed one
+    /// chunk and vanished kept its registry entry **and** its `.part` file
+    /// forever (a slow disk-fill leak). Now an unfinished transfer has a second,
+    /// larger deadline, and the partial file is deleted with the entry.
     pub fn expire_stale(&self) -> usize {
         let mut transfers = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
         let before = transfers.len();
-        transfers.retain(|_, t| t.created.elapsed() < OFFER_TTL || t.received > 0);
-        before - transfers.len()
+        let mut expired: Vec<Transfer> = Vec::new();
+        transfers.retain(|_, t| {
+            let alive = !Self::transfer_is_expired(t.created.elapsed(), t.received);
+            if !alive {
+                expired.push(t.clone());
+            }
+            alive
+        });
+        for transfer in &expired {
+            // Only partial *files* are ours to clean: an outgoing transfer
+            // points at a host file the user still owns.
+            if transfer.direction == Direction::Incoming {
+                let _ = std::fs::remove_file(&transfer.path);
+            }
+        }
+        let dropped = before - transfers.len();
+        for transfer in &expired {
+            eprintln!(
+                "zkd: expired transfer {} ({} B of {} received)",
+                transfer.name, transfer.received, transfer.size
+            );
+        }
+        dropped
+    }
+
+    /// Is a transfer that has been idle for `idle` and received `received`
+    /// bytes abandoned? Pure, so the two deadlines can be tested directly.
+    pub(crate) fn transfer_is_expired(idle: Duration, received: u64) -> bool {
+        let limit = if received == 0 { OFFER_TTL } else { PARTIAL_TTL };
+        idle >= limit
     }
 
     /// Record received bytes (progress reporting).
+    ///
+    /// Saturating: `received` is a progress counter, and a peer that somehow
+    /// reports more bytes than `u64` can hold must not wrap the counter (an
+    /// overflowing `+=` panics in a debug build and aborts a release one —
+    /// `panic = "abort"` in the release profile makes that fatal).
     pub fn add_received(&self, id: &str, bytes: u64) {
         if let Some(transfer) = self.transfers.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
-            transfer.received += bytes;
+            transfer.received = transfer.received.saturating_add(bytes).min(transfer.size.max(transfer.received));
         }
     }
 
@@ -222,7 +270,13 @@ impl TransferService {
     }
 
     /// Finish an incoming transfer: verify the digest and move it into place.
-    pub fn finish_incoming(&self, id: &str) -> Result<PathBuf, String> {
+    ///
+    /// Returns the destination path **and the digest that was verified** while
+    /// streaming the file once. Returning the digest matters: the data plane
+    /// used to hash the promoted file a second time with
+    /// `std::fs::read`, which pulled the whole transfer into RAM (an 8 GiB offer
+    /// OOMs the always-on daemon).
+    pub fn finish_incoming(&self, id: &str) -> Result<(PathBuf, String), String> {
         let transfer = self
             .get(id)
             .ok_or_else(|| format!("transfer {id} is gone"))?;
@@ -269,7 +323,7 @@ impl TransferService {
         }
         std::fs::rename(&transfer.path, &final_path).map_err(|e| e.to_string())?;
         self.remove(id);
-        Ok(final_path)
+        Ok((final_path, digest))
     }
 }
 
@@ -321,26 +375,22 @@ fn existing_part_len(part: &Path) -> u64 {
     std::fs::metadata(part).map(|m| m.len()).unwrap_or(0)
 }
 
-/// Fresh transfer id (16 hex chars from the pairing-entropy helper).
-fn new_transfer_id() -> String {
-    use sha2::{Digest as _, Sha256};
-    // Transfer ids are public handles, not secrets: mixing time/pid/ASLR is
-    // enough. Collisions are additionally guarded by the registry insert.
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    hasher.write_u128(0x5A79_4845_u128); // 'ZYPH'
-    let material = format!(
-        "{}:{}",
-        hasher.finish(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let digest = Sha256::digest(material.as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    hex
+/// Length (hex chars) of a transfer id: 128 bits of entropy.
+///
+/// The transfer id is the data plane's only credential — the TLS layer does not
+/// authenticate peers (`transport::server_config` uses no client auth), so
+/// *knowing the id* is what authorises a file channel. 128 bits makes it an
+/// unguessable capability handle instead of the old time/pid-derived 64-bit
+/// value, which a LAN peer could reconstruct.
+pub const TRANSFER_ID_HEX: usize = 32;
+
+/// Fresh transfer id from the OS CSPRNG (see `zk_core::entropy`).
+///
+/// A collision is astronomically unlikely; `register` still keys by id, and a
+/// repeat would simply replace the earlier entry (which the data plane then
+/// refuses, because its owner is gone).
+pub(crate) fn new_transfer_id() -> String {
+    zk_core::entropy::random_hex(TRANSFER_ID_HEX / 2)
 }
 
 /// The envelope that opens a data-plane session.
@@ -474,8 +524,11 @@ mod tests {
             .offer_incoming("result.bin", "application/octet-stream", data.len() as u64, &digest, "fp")
             .unwrap();
         std::fs::write(&transfer.path, &data).unwrap();
-        let final_path = service.finish_incoming(&transfer.id).unwrap();
+        let (final_path, verified) = service.finish_incoming(&transfer.id).unwrap();
         assert_eq!(std::fs::read(&final_path).unwrap(), data);
+        // The digest comes back with the path, so the caller never has to read
+        // the whole file a second time (the old `std::fs::read(&final_path)`).
+        assert_eq!(verified, digest);
         assert!(!transfer.path.exists(), "the .part sidecar is consumed");
         assert!(service.get(&transfer.id).is_none(), "transfer is retired");
     }
@@ -510,6 +563,110 @@ mod tests {
         // The remainder then completes it.
         accounting.push(40, &data[40..]).unwrap();
         assert!(accounting.is_complete());
+    }
+
+    /// The pure rule behind `expire_stale` (no sleeping in tests).
+    #[test]
+    fn the_two_deadlines_are_distinct() {
+        let twenty_minutes = Duration::from_secs(20 * 60);
+        // Nothing received yet: the short offer deadline.
+        assert!(!TransferService::transfer_is_expired(Duration::ZERO, 0));
+        assert!(!TransferService::transfer_is_expired(OFFER_TTL - Duration::from_secs(1), 0));
+        assert!(TransferService::transfer_is_expired(OFFER_TTL, 0));
+        // Something received: the longer partial deadline (resume is legit).
+        assert!(!TransferService::transfer_is_expired(twenty_minutes, 64));
+        assert!(TransferService::transfer_is_expired(PARTIAL_TTL, 64));
+        assert!(PARTIAL_TTL > OFFER_TTL, "a stalled upload gets more rope");
+    }
+
+    /// The leak this fixes: a partial transfer used to be immortal, so its
+    /// registry entry and its `.part` file were never reclaimed.
+    #[test]
+    fn abandoned_partials_are_expired_with_their_part_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = TransferService::with_upload_dir(dir.path().join("uploads"));
+        let data = vec![0u8; 64];
+        let digest = transfer::sha256_hex(&data);
+        let transfer = service
+            .offer_incoming("stalled.bin", "application/octet-stream", data.len() as u64, &digest, "fp")
+            .unwrap();
+        std::fs::write(&transfer.path, &data).unwrap();
+        service.add_received(&transfer.id, 64);
+        assert_eq!(service.list().len(), 1);
+
+        // Inside the partial window nothing is dropped (resume is legitimate).
+        assert_eq!(service.expire_stale(), 0, "a fresh partial must survive");
+        assert!(service.get(&transfer.id).is_some());
+        assert!(transfer.path.exists(), "the .part file is kept for resume");
+
+        // Age the entry past PARTIAL_TTL (the registry is private to this
+        // module, so no sleep is needed).
+        {
+            let mut transfers = service.transfers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = transfers.get_mut(&transfer.id) {
+                entry.created = Instant::now() - PARTIAL_TTL - Duration::from_secs(1);
+            }
+        }
+        assert_eq!(service.expire_stale(), 1, "an abandoned partial is reclaimed");
+        assert!(service.get(&transfer.id).is_none());
+        assert!(!transfer.path.exists(), "the .part file is deleted too");
+    }
+
+    /// An outgoing transfer points at a *host* file: expiring it must never
+    /// delete the user's file.
+    #[test]
+    fn expiring_an_outgoing_offer_keeps_the_host_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photo.png");
+        std::fs::write(&file, b"png").unwrap();
+        let service = TransferService::with_upload_dir(dir.path().join("uploads"));
+        let transfer = service
+            .offer_outgoing(&file, "photo.png", "image/png", "fp")
+            .unwrap();
+        {
+            let mut transfers = service.transfers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = transfers.get_mut(&transfer.id) {
+                entry.created = Instant::now() - OFFER_TTL - Duration::from_secs(1);
+            }
+        }
+        assert_eq!(service.expire_stale(), 1);
+        assert!(file.exists(), "the user's file is not ours to delete");
+        assert!(service.get(&transfer.id).is_none());
+    }
+
+    #[test]
+    fn add_received_saturates_instead_of_overflowing() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = TransferService::with_upload_dir(dir.path().join("uploads"));
+        let mut transfer = service
+            .offer_incoming("p.bin", "application/octet-stream", 100, &transfer::sha256_hex(&[0u8; 100]), "fp")
+            .unwrap();
+        service.add_received(&transfer.id, u64::MAX);
+        service.add_received(&transfer.id, u64::MAX);
+        transfer = service.get(&transfer.id).unwrap();
+        // Saturated (and clamped to the declared size), not wrapped.
+        assert_eq!(transfer.received, 100, "a saturating counter stays in range");
+        assert_eq!(transfer.percent(), 100, "progress stays inside 0..=100");
+    }
+
+    #[test]
+    fn percent_treats_a_zero_size_transfer_as_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = TransferService::with_upload_dir(dir.path().join("uploads"));
+        let transfer = service
+            .offer_incoming("empty.bin", "application/octet-stream", 0, &transfer::sha256_hex(b""), "fp")
+            .unwrap();
+        assert_eq!(transfer.percent(), 100, "0 of 0 bytes is complete, not a panic");
+    }
+
+    #[test]
+    fn transfer_ids_are_long_and_random() {
+        let ids: Vec<String> = (0..32).map(|_| new_transfer_id()).collect();
+        for id in &ids {
+            assert_eq!(id.len(), TRANSFER_ID_HEX);
+        }
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
     }
 
     #[test]

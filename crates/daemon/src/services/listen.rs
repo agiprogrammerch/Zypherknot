@@ -8,11 +8,24 @@
 //! 3. otherwise a pending session opens and the client gets `PairChallenge`.
 //!
 //! All outbound traffic (session replies *and* feature pushes) flows through
-//! one writer task per connection, fed by a single unbounded channel.
+//! one writer task per connection, fed by a single bounded channel
+//! (`connections::channel`).
+//!
+//! Two invariants this module owns:
+//!
+//! - **One choke point.** `pre_pair_allowed` is the only gate an unpaired peer
+//!   passes; every feature arm re-checks `session.paired_fingerprint` as
+//!   defence in depth, so a new arm cannot forget its check.
+//! - **No panics, no unbounded queues.** Every blocking call goes through
+//!   `spawn_blocking`, every channel is bounded, and the accept loop caps how
+//!   many *unpaired* sessions may exist at once (`MAX_PRE_PAIR_SESSIONS`) —
+//!   `Connections::MAX_DEVICES` only guards registered ones, so without the cap
+//!   a LAN peer can spawn session tasks until the daemon runs out of memory.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 use zk_core::clipboard::{ClipPayload, ClipReject};
 use zk_core::identity::sas_token;
 use zk_core::protocol::{
@@ -23,6 +36,20 @@ use zk_core::transport::{server_config, ControlStream};
 use crate::connections::{channel, Connection, Connections};
 use crate::pairing_manager::{PairOutcome, PairingManager};
 use crate::services::clipboard::ClipboardService;
+
+/// Concurrent *unpaired* control-plane sessions.
+///
+/// A paired session is additionally capped by `Connections::MAX_DEVICES`; this
+/// bound exists because pairing itself is open to the whole LAN, and each
+/// session costs a task, a 16 KiB decoder and a writer task.
+pub const MAX_PRE_PAIR_SESSIONS: usize = 16;
+
+/// Monotonic session ids, so a guard can only unregister *its own* connection.
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_session_id() -> u64 {
+    NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Shared daemon state for the listener.
 #[derive(Clone)]
@@ -41,19 +68,43 @@ pub struct ListenerState {
     pub transfers: Arc<crate::services::transfer::TransferService>,
     /// Host input backend (M3).
     pub input: Arc<crate::services::input::HostInput>,
+    /// Power second-approval requests (F8).
+    pub approvals: Arc<crate::services::power::Approvals>,
+    /// Virtual speaker/mic, held for the daemon's lifetime (F14/F15).
+    pub audio: Arc<crate::services::audio::AudioDevices>,
 }
 
 /// Accept loop: runs until the task is cancelled.
 pub async fn run(state: ListenerState) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(state.socket_addr()).await?;
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
-        server_config(&state.identity).expect("server config from identity"),
-    ));
+    // A broken identity is a configuration fault, not a panic: `panic = "abort"`
+    // in the release profile means an `expect` here would take the always-on
+    // daemon down with it. Report and keep the process alive instead.
+    let acceptor = match server_config(&state.identity) {
+        Ok(config) => tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+        Err(e) => {
+            eprintln!("zkd: control plane disabled (cannot build TLS config: {e})");
+            return Ok(());
+        }
+    };
+    let unpaired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
         let (tcp, peer) = listener.accept().await?;
+        // Bound the sessions that have not paired yet: each one is a task with
+        // its own reader/writer, so an unbounded count is a memory dump.
+        if unpaired.load(Ordering::SeqCst) >= MAX_PRE_PAIR_SESSIONS {
+            eprintln!(
+                "zkd: {MAX_PRE_PAIR_SESSIONS} unpaired sessions in flight, refusing {peer}"
+            );
+            drop(tcp);
+            continue;
+        }
         let acceptor = acceptor.clone();
         let state = state.clone();
+        let unpaired = unpaired.clone();
+        unpaired.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
+            let _permit = UnpairedPermit::new(unpaired);
             match acceptor.accept(tcp).await {
                 Ok(tls) => {
                     let stream = ControlStream::new(tls);
@@ -67,6 +118,23 @@ pub async fn run(state: ListenerState) -> std::io::Result<()> {
     }
 }
 
+/// Releases one unpaired-session slot when the session task ends.
+struct UnpairedPermit {
+    live: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl UnpairedPermit {
+    fn new(live: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Self { live }
+    }
+}
+
+impl Drop for UnpairedPermit {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl ListenerState {
     fn socket_addr(&self) -> std::net::SocketAddr {
         std::net::SocketAddr::from(([0, 0, 0, 0], self.listen_port))
@@ -74,9 +142,17 @@ impl ListenerState {
 }
 
 /// Unregisters a connection when the session task ends (any exit path).
+///
+/// **Session-scoped on purpose.** The registry is keyed by fingerprint, so a
+/// device that reconnects *replaces* the entry belonging to its older session.
+/// An identity keyed only on the fingerprint made the dying session unregister
+/// the *new* connection, and the newer session's next message then failed the
+/// "pairing revoked" check and was killed. Each session therefore carries the
+/// id it registered with, and only removes the entry if it is still its own.
 struct RegistrationGuard<'a> {
     connections: &'a Connections,
     fingerprint: Option<String>,
+    session: u64,
 }
 
 impl<'a> RegistrationGuard<'a> {
@@ -84,18 +160,20 @@ impl<'a> RegistrationGuard<'a> {
         Self {
             connections,
             fingerprint: None,
+            session: next_session_id(),
         }
     }
 
-    fn set(&mut self, fingerprint: String) {
+    fn set(&mut self, fingerprint: String, session: u64) {
         self.fingerprint = Some(fingerprint);
+        self.session = session;
     }
 }
 
 impl Drop for RegistrationGuard<'_> {
     fn drop(&mut self) {
         if let Some(fp) = &self.fingerprint {
-            self.connections.unregister(fp);
+            self.connections.unregister_session(fp, self.session);
         }
     }
 }
@@ -136,10 +214,11 @@ async fn handle_peer(
         }
         // A pairing revoked while this session was open ends the session now,
         // not when the phone happens to reconnect: the store is the authority
-        // on who may talk to this host.
+        // on who may talk to this host. The check is against *this* session's
+        // registration, so a newer session for the same device cannot make an
+        // older one look revoked (and vice versa).
         if let Some(paired) = session.paired_fingerprint.as_ref() {
-            let still_paired = state.connections.find(paired).is_some();
-            if !still_paired {
+            if !state.connections.is_live(paired, session.session_id) {
                 reply_error(&out_tx, env.msg_id, 3, "pairing revoked").await?;
                 break Ok(());
             }
@@ -215,7 +294,10 @@ async fn handle_peer(
                             }),
                         )
                         .await?;
-                        crate::services::notifications::post_to_desktop(
+                        // Posting the desktop notification is a nicety; a
+                        // failure is not a transfer failure, but it is not
+                        // nothing either — say what happened.
+                        if let Err(reason) = crate::services::notifications::post_to_desktop(
                             &crate::services::notifications::DesktopNotification {
                                 summary: "Incoming file".into(),
                                 body: format!(
@@ -226,7 +308,11 @@ async fn handle_peer(
                             },
                         )
                         .await
-                        .ok();
+                        {
+                            eprintln!(
+                                "zkd: could not post the incoming-file notification: {reason}"
+                            );
+                        }
                     }
                     Err(reason) => {
                         send(
@@ -338,9 +424,20 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                let rows = tokio::task::spawn_blocking(crate::services::tasks::snapshot_processes)
-                    .await
-                    .unwrap_or_default();
+                // A crashed /proc parse used to become an empty list, which
+                // reads as "this host has no processes".
+                let rows = match tokio::task::spawn_blocking(
+                    crate::services::tasks::snapshot_processes,
+                )
+                .await
+                {
+                    Ok(rows) => rows,
+                    Err(join_error) => {
+                        eprintln!("zkd: process snapshot task failed: {join_error}");
+                        reply_error(&out_tx, env.msg_id, 12, "process snapshot failed").await?;
+                        continue;
+                    }
+                };
                 let entries = rows
                     .into_iter()
                     .map(|r| zk_core::protocol::ProcEntry {
@@ -365,10 +462,12 @@ async fn handle_peer(
                 }
                 let pid = kill.pid;
                 let force = kill.force;
+                // The grace period is real for the polite path; a force kill
+                // escalates immediately. (`let _ = grace;` used to sit here as a
+                // leftover from exactly that decision, unread and unexplained.)
                 let grace = crate::services::tasks::DEFAULT_GRACE;
                 let result = tokio::task::spawn_blocking(move || {
                     if force {
-                        let _ = grace;
                         crate::services::tasks::send_signal_now(pid, 9)
                     } else {
                         crate::services::tasks::terminate(pid, grace).map(|_| ())
@@ -422,8 +521,16 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                let mut vmic = crate::services::vmic::VirtualMic::new();
-                let result = vmic.ensure_source().and_then(|_| vmic.start_playback());
+                // The devices are owned by the *listener*, not by this match
+                // arm: a local `VirtualMic` was dropped at the end of the arm,
+                // which unloaded the pactl modules and killed the capture, so
+                // `MicStart` "worked" for exactly one message.
+                let audio = state.audio.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    audio.ensure_mic().and_then(|_| audio.start_mic_playback())
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("audio task failed: {e}")));
                 match result {
                     Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
                     Err(reason) => reply_error(&out_tx, env.msg_id, 15, &reason).await?,
@@ -441,9 +548,14 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                let mut vspk = crate::services::vspk::WirelessSpeaker::new();
-                match vspk.ensure_sink() {
-                    Ok(_) => send(&out_tx, env.msg_id, ack_payload()).await?,
+                let audio = state.audio.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    audio.ensure_speaker().map(|_| ())
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("audio task failed: {e}")));
+                match result {
+                    Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
                     Err(reason) => reply_error(&out_tx, env.msg_id, 15, &reason).await?,
                 }
             }
@@ -452,7 +564,10 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                // The capture thread stops on drop; nothing to ack beyond ok.
+                // There is something to stop now: the recorder owned by the
+                // shared speaker device (the sink itself stays, by design).
+                let audio = state.audio.clone();
+                let _ = tokio::task::spawn_blocking(move || audio.stop_speaker_capture()).await;
                 send(&out_tx, env.msg_id, ack_payload()).await?;
             }
             Payload::ScreenStart(start) => {
@@ -485,8 +600,19 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                let _ = crate::services::vdisplay::destroy();
-                send(&out_tx, env.msg_id, ack_payload()).await?;
+                // `xrandr` is a subprocess: never run it on the async thread.
+                let removed = tokio::task::spawn_blocking(crate::services::vdisplay::destroy)
+                    .await
+                    .unwrap_or_else(|e| Err(crate::services::vdisplay::DisplayError::Failed(
+                        format!("vdisplay task failed: {e}"),
+                    )));
+                match removed {
+                    Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
+                    Err(e) => {
+                        eprintln!("zkd: could not remove the virtual monitor: {e}");
+                        send(&out_tx, env.msg_id, ack_payload()).await?;
+                    }
+                }
             }
             Payload::MediaCommand(command) => {
                 if session.paired_fingerprint.is_none() {
@@ -514,7 +640,16 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
                 }
-                match crate::services::media::set_volume(&vol.device, vol.percent) {
+                // `wpctl` is a subprocess and a socket round trip: blocking here
+                // stalled the whole daemon, this runs on the blocking pool.
+                let device = vol.device.clone();
+                let percent = vol.percent;
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::services::media::set_volume(&device, percent)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("volume task failed: {e}")));
+                match result {
                     Ok(()) => send(&out_tx, env.msg_id, ack_payload()).await?,
                     Err(reason) => reply_error(&out_tx, env.msg_id, 14, &reason).await?,
                 }
@@ -548,12 +683,7 @@ async fn handle_peer(
                     voip_app: call_state.voip_app.clone(),
                 };
                 eprintln!("zkd: call state: {}", call.describe());
-                send(
-                    &out_tx,
-                    env.msg_id,
-                    Payload::Error(zk_core::protocol::ErrorInfo { code: 0, message: "ok".into() }),
-                )
-                .await?;
+                send(&out_tx, env.msg_id, ack_payload()).await?;
             }
             Payload::CallCommand(command) => {
                 // F10: the desktop asks the phone to act; deliver it back over
@@ -583,8 +713,9 @@ async fn handle_peer(
                 .await?;
             }
             Payload::PowerAction(power) => {
-                // F8: the phone must have shown an explicit confirm (token) --
-                // refuse silently if the session is not paired.
+                // F8: a power action needs the pairing *and* the correlation
+                // token. The token used to be logged and ignored, which meant
+                // any paired device could power this host off on its own.
                 if session.paired_fingerprint.is_none() {
                     reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
                     continue;
@@ -593,11 +724,50 @@ async fn handle_peer(
                     reply_error(&out_tx, env.msg_id, 11, "unknown power action").await?;
                     continue;
                 };
+                let approvals = state.approvals.clone();
+                let token = power.token.clone();
+                let approved = approvals.consume(action, &token);
+                if let Err(reason) = approved {
+                    // Mint the approval request and show the code on this PC:
+                    // the human approves out-of-band, the device re-sends with it.
+                    let code = approvals.request(action);
+                    eprintln!(
+                        "zkd: power action '{}' by {} needs approval — code {code} ({reason})",
+                        crate::services::power::describe(action),
+                        session_device_name(&session)
+                    );
+                    if let Err(reason) = crate::services::notifications::post_to_desktop(
+                        &crate::services::notifications::DesktopNotification {
+                            summary: "Zypherknot: approve a power action".into(),
+                            body: format!(
+                                "{} asked to {}. Approval code: {code}",
+                                session_device_name(&session),
+                                crate::services::power::describe(action)
+                            ),
+                            actions: Vec::new(),
+                        },
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "zkd: could not surface the power approval code on the desktop: {reason}"
+                        );
+                    }
+                    reply_error(
+                        &out_tx,
+                        env.msg_id,
+                        18,
+                        &format!(
+                            "second approval required: confirm code {code} on this PC, then resend"
+                        ),
+                    )
+                    .await?;
+                    continue;
+                }
                 eprintln!(
-                    "zkd: power action '{}' requested ({}), token {}",
+                    "zkd: power action '{}' approved and executing ({})",
                     crate::services::power::describe(action),
-                    action.manager_method(),
-                    power.token
+                    action.manager_method()
                 );
                 match crate::services::power::execute(action).await {
                     Ok(()) => {
@@ -618,6 +788,12 @@ async fn handle_peer(
             }
             Payload::Battery(battery) => {
                 // F20: remember the device's latest report for the dashboard.
+                // Paired traffic only, and it is a *request* — the arm used to
+                // reply with nothing at all, so the client waited forever.
+                if session.paired_fingerprint.is_none() {
+                    reply_error(&out_tx, env.msg_id, 3, "not paired").await?;
+                    continue;
+                }
                 let fp = session_fingerprint(&session);
                 if !fp.is_empty() {
                     state.connections.set_battery(&fp, battery);
@@ -633,19 +809,26 @@ async fn handle_peer(
                 eprintln!(
                     "zkd: find-my-device triggered by paired device for {seconds}s"
                 );
-                crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
+                let started =
+                    crate::services::finddevice::beep(std::time::Duration::from_secs(seconds));
                 send(
                     &out_tx,
                     env.msg_id,
                     Payload::Error(zk_core::protocol::ErrorInfo {
-                        code: 0,
-                        message: format!("beeping for {seconds}s"),
+                        code: if started { 0 } else { 19 },
+                        message: if started {
+                            format!("beeping for {seconds}s")
+                        } else {
+                            "a beep is already playing".into()
+                        },
                     }),
                 )
                 .await?;
             }
-            other => {
-                let _ = other;
+            _other => {
+                // Deliberately unbound: binding a dummy `other` let a new
+                // protocol variant arrive here unnoticed instead of forcing a
+                // compile error at the match site.
                 reply_error(&out_tx, env.msg_id, 2, "unsupported message").await?;
             }
         }
@@ -669,11 +852,13 @@ fn session_device_name(session: &SessionState) -> String {
 }
 
 /// Fingerprint of the paired device on this session ("" before pairing).
+///
+/// Empty means "no peer", which every caller already checks for. The previous
+/// `"\0never-paired\0"` sentinel was a real registry key: a call or battery
+/// report from an unpaired session could write state under a fingerprint no
+/// device will ever present, and it read as a valid entry in `calls`.
 fn session_fingerprint(session: &SessionState) -> String {
-    session
-        .paired_fingerprint
-        .clone()
-        .unwrap_or_else(|| String::from("\0never-paired\0"))
+    session.paired_fingerprint.clone().unwrap_or_default()
 }
 
 /// Per-connection session state.
@@ -683,11 +868,13 @@ struct SessionState {
     paired_fingerprint: Option<String>,
     /// Device display name once paired.
     paired_name: Option<String>,
+    /// The registration id this session owns (0 before pairing).
+    session_id: u64,
 }
 
 /// Handle (or re-handle) a pair request, registering the connection on success.
 async fn handle_pair_request(
-    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    out: &Sender<zk_core::protocol::Envelope>,
     msg_id: u64,
     request: PairRequest,
     state: &ListenerState,
@@ -695,15 +882,25 @@ async fn handle_pair_request(
     guard: &mut RegistrationGuard<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let client_fp = request.client_fingerprint.trim().to_string();
-    if client_fp.is_empty() {
-        send(out, msg_id, Payload::PairResult(pair_refusal(
-            "pair request missing client fingerprint",
-        )))
+    // The client fingerprint is self-asserted (no client-cert auth), so it is
+    // attacker-controlled text. Only a well-formed 64-hex value can ever be a
+    // store key; everything else is refused before it reaches the store, the
+    // registry or the pending list.
+    if !zk_core::pairing::is_fingerprint(&client_fp) {
+        send(
+            out,
+            msg_id,
+            Payload::PairResult(pair_refusal(
+                "pair request carries a malformed client fingerprint",
+            )),
+        )
         .await?;
         return Ok(());
     }
 
-    if request.protocol_version as u16 != zk_core::PROTOCOL_VERSION {
+    // Compare the *whole* u32: truncating to u16 let protocol 65537 through as
+    // "version 1", which then spoke a protocol nobody had agreed on.
+    if request.protocol_version != u32::from(zk_core::PROTOCOL_VERSION) {
         send(
             out,
             msg_id,
@@ -731,8 +928,12 @@ async fn handle_pair_request(
     match outcome {
         PairOutcome::AlreadyPaired | PairOutcome::ApprovedViaCode => {
             let sas = sas_token(state.identity.fingerprint(), &client_fp);
-            if matches!(outcome, PairOutcome::ApprovedViaCode) {
-                let _ = state.pairing.lock().await.store_touch(&client_fp);
+            // Remember the connection without persisting under the pairing
+            // lock: `store_touch` writes devices.json, and doing file I/O while
+            // holding the mutex stalled every other pairing request.
+            {
+                let mut pairing = state.pairing.lock().await;
+                pairing.note_seen(&client_fp);
             }
             send(
                 out,
@@ -749,9 +950,11 @@ async fn handle_pair_request(
             .await?;
 
             // Register so feature services can push to this device.
+            let session_id = guard_session_id(guard);
             let connection = Connection {
                 fingerprint: client_fp.clone(),
                 name: request.device_name.clone(),
+                session: session_id,
                 tx: out.clone(),
                 battery: std::sync::Mutex::new(None),
                 call: std::sync::Mutex::new(None),
@@ -759,12 +962,33 @@ async fn handle_pair_request(
             if state.connections.register(connection) {
                 session.paired_fingerprint = Some(client_fp.clone());
                 session.paired_name = Some(request.device_name.clone());
-                guard.set(client_fp);
+                session.session_id = session_id;
+                guard.set(client_fp, session_id);
+            } else {
+                // The registry is full: previously the session stayed alive but
+                // unregistered, so every later message was refused with a
+                // confusing "not paired". Say what happened and drop it.
+                eprintln!(
+                    "zkd: device registry full; refusing the session for {}",
+                    &client_fp[..16.min(client_fp.len())]
+                );
+                reply_error(
+                    out,
+                    msg_id,
+                    17,
+                    "this host already has its maximum number of connected devices",
+                )
+                .await?;
+                return Ok(());
             }
         }
         PairOutcome::NeedsApproval => {
-            let host_fingerprint = state.pairing.lock().await.fingerprint().to_string();
-            let host_name = state.pairing.lock().await.host_name().to_string();
+            // One acquisition, not two: reading the fingerprint and the name in
+            // separate locks was a check-then-use race with a concurrent revoke.
+            let (host_fingerprint, host_name) = {
+                let pairing = state.pairing.lock().await;
+                (pairing.fingerprint().to_string(), pairing.host_name().to_string())
+            };
             send(
                 out,
                 msg_id,
@@ -780,9 +1004,14 @@ async fn handle_pair_request(
     Ok(())
 }
 
+/// The session id the guard already allocated for this connection.
+fn guard_session_id(guard: &RegistrationGuard<'_>) -> u64 {
+    guard.session
+}
+
 /// Device → host clipboard: set the host clipboard, record, ack with the revision.
 async fn handle_clip_push(
-    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    out: &Sender<zk_core::protocol::Envelope>,
     msg_id: u64,
     push: ClipPush,
     state: &ListenerState,
@@ -843,7 +1072,7 @@ fn platform_token(platform: Option<&zk_core::protocol::Platform>) -> String {
 
 /// Queue one envelope for the writer pump.
 async fn send(
-    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    out: &Sender<zk_core::protocol::Envelope>,
     in_response_to: u64,
     payload: Payload,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -853,7 +1082,15 @@ async fn send(
         sent_at_ms: zk_core::protocol::now_ms(),
         payload: Some(payload),
     };
-    out.send(env).map_err(|e| e.to_string())?;
+    // `try_send`, not `send`: awaiting on a full bounded queue would park the
+    // session loop on a peer that stopped reading. A full queue is backpressure
+    // and ends the session with an honest error instead.
+    out.try_send(env).map_err(|e| match e {
+        tokio::sync::mpsc::error::TrySendError::Full(_) => {
+            "peer is not reading its socket (outbound queue full)".to_string()
+        }
+        tokio::sync::mpsc::error::TrySendError::Closed(_) => "session closed".to_string(),
+    })?;
     Ok(())
 }
 
@@ -870,7 +1107,7 @@ async fn run_input(
 
 /// Reply with the outcome of a host-side action (input, power, tasks).
 async fn reply_with_result(
-    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    out: &Sender<zk_core::protocol::Envelope>,
     in_response_to: u64,
     result: Result<(), String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -908,7 +1145,7 @@ fn pre_pair_allowed(payload: &Payload) -> bool {
 
 /// Queue an error envelope (codes are stable strings for clients to switch on).
 async fn reply_error(
-    out: &UnboundedSender<zk_core::protocol::Envelope>,
+    out: &Sender<zk_core::protocol::Envelope>,
     in_response_to: u64,
     code: u32,
     message: &str,
@@ -922,4 +1159,36 @@ async fn reply_error(
         }),
     )
     .await
+}
+
+#[cfg(test)]
+mod audio_lifetime_tests {
+    /// The bug this locks out: `MicStart`/`SpeakerStart` used to build the
+    /// `VirtualMic`/`WirelessSpeaker` *inside the match arm*, so its `Drop` ran
+    /// when the arm ended — unloading the pactl modules and killing the capture
+    /// one message after the host had already acknowledged the start. The
+    /// devices now live in the listener's shared `AudioState`, which is scoped
+    /// to the session.
+    ///
+    /// The assertions check the *shape* of the code, which is the part that
+    /// regressed; the pactl behaviour itself needs a live audio stack.
+    #[test]
+    fn the_mic_and_speaker_arms_use_shared_audio_state() {
+        let source = std::fs::read_to_string("src/services/listen.rs")
+            .expect("this file is on disk when the test runs");
+        // The listener borrows the session's audio state instead of owning one.
+        assert!(
+            source.contains("state.audio.clone()"),
+            "the audio arms must take the listener-owned state",
+        );
+        // Both starts go through it.
+        assert!(
+            source.contains("audio.ensure_mic()"),
+            "mic start must go through the shared audio state",
+        );
+        assert!(
+            source.contains("audio.ensure_speaker()"),
+            "speaker start must go through the shared audio state",
+        );
+    }
 }

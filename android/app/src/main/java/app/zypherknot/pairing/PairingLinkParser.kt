@@ -23,6 +23,12 @@ enum class LinkError {
     MISSING_FIELD,
     BAD_ESCAPE,
     BAD_PORT,
+    /**
+     * The host fingerprint is not a 64-character hex SHA-256: the pin the TLS
+     * handshake is supposed to compare against does not exist, so the link
+     * cannot authenticate anything.
+     */
+    BAD_FINGERPRINT,
 }
 
 /** Parse result: either a [PairingLink] or a [LinkError]. */
@@ -74,11 +80,19 @@ object PairingLinkParser {
         val port = portRaw.toIntOrNull() ?: return LinkParseResult.Failure(LinkError.BAD_PORT)
         if (port !in 1..65535) return LinkParseResult.Failure(LinkError.BAD_PORT)
 
+        // The fingerprint is the whole authentication of a LAN peer: a value
+        // that is not 64 hex characters cannot pin a certificate, so the link
+        // is rejected here rather than failing halfway through the handshake.
+        val fingerprint = decodedFp.lowercase()
+        if (!app.zypherknot.core.isFingerprintShape(fingerprint)) {
+            return LinkParseResult.Failure(LinkError.BAD_FINGERPRINT)
+        }
+
         return LinkParseResult.Success(
             PairingLink(
                 host = decodedHost,
                 port = port,
-                fingerprint = decodedFp.lowercase(),
+                fingerprint = fingerprint,
                 code = decodedCode,
             )
         )

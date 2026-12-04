@@ -10,9 +10,25 @@
 //! Approval always lands in the durable `DeviceStore`.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zk_core::pairing::{DeviceStore, PairingSession, PairingStatus};
+
+/// Maximum pending (unapproved) pairing sessions.
+///
+/// Every unapproved `PairRequest` used to push a new session with no dedup, so
+/// a peer that reconnected in a loop grew the list without bound — and each
+/// entry carried an attacker-chosen `peer_name` of up to ~4 MiB.
+pub const MAX_PENDING: usize = 16;
+
+/// Bound on a device name we keep from the wire (the rest is truncated).
+pub const MAX_PEER_NAME_BYTES: usize = 128;
+
+/// Minimum spacing between two `PairRequest`s from the same fingerprint.
+///
+/// A request is free for the peer and costs us a session, so a flood of them is
+/// free work for us and free memory for nobody.
+pub const PAIR_REQUEST_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// A published QR offer.
 #[derive(Debug, Clone)]
@@ -256,6 +272,14 @@ pub struct PairingManager {
     host_name: String,
     /// Offer lifetime.
     offer_ttl: Duration,
+    /// Last `handle_request` timestamp per fingerprint (rate limit), bounded.
+    last_request: Vec<(String, Instant)>,
+    /// True when `last_seen_ms` changed in memory but is not on disk yet.
+    ///
+    /// Persisting used to happen on every reconnect *while the pairing mutex was
+    /// held*, which is file I/O on the async task's critical path. The write is
+    /// now batched onto the supervisor's tick.
+    seen_dirty: bool,
 }
 
 impl PairingManager {
@@ -272,6 +296,8 @@ impl PairingManager {
             pending: Mutex::new(Vec::new()),
             host_name,
             offer_ttl: Duration::from_secs(120),
+            last_request: Vec::new(),
+            seen_dirty: false,
         }
     }
 
@@ -286,7 +312,12 @@ impl PairingManager {
     }
 
     /// Publish (or refresh) a QR offer.
-    pub fn start_offer(&mut self, listen_port: u16) -> Offer {
+    ///
+    /// `addresses` is the pre-computed [`lan_addresses`] result: the caller
+    /// resolves it on the blocking pool, because this function runs while the
+    /// pairing mutex is held and reading `/proc` there parked every other
+    /// pairing request on file I/O.
+    pub fn start_offer(&mut self, listen_port: u16, addresses: &[String]) -> Offer {
         let code = zk_core::pairing::pairing_code();
         // The phone must be able to reach us: prefer the routable LAN IP over
         // the hostname (Android cannot resolve `hostname.local` without an
@@ -304,9 +335,9 @@ impl PairingManager {
         // Every LAN address gets a link: two Wi-Fi adapters mean two
         // networks, and only one of them holds the phone.
         let mut alternatives = Vec::new();
-        for address in lan_addresses() {
+        for address in addresses {
             let candidate = zk_core::discovery::PairingLink {
-                host: address,
+                host: address.clone(),
                 port: listen_port,
                 fingerprint: self.identity.fingerprint().to_string(),
                 code: code.clone(),
@@ -335,10 +366,36 @@ impl PairingManager {
         client_fingerprint: &str,
         presented_code: Option<&str>,
     ) -> PairOutcome {
+        // Bounded three ways before anything is allocated: the rate limit (one
+        // request per fingerprint per [`PAIR_REQUEST_COOLDOWN`]), a pending list
+        // keyed by fingerprint (a retry refreshes instead of appending) and a
+        // `peer_name` truncated to [`MAX_PEER_NAME_BYTES`].
         if self.store.is_paired(client_fingerprint) {
-            let _ = self.store.touch(client_fingerprint);
+            // The persist error is logged: an unwritten last-seen used to be
+            // swallowed by the caller's `let _ =`.
+            if let Err(e) = self.store.touch(client_fingerprint) {
+                eprintln!("zkd: could not update last-seen for a paired device: {e}");
+            }
             return PairOutcome::AlreadyPaired;
         }
+
+        // Rate limit: a peer may not spend our memory for free.
+        let now = Instant::now();
+        self.last_request
+            .retain(|(_, at)| now.duration_since(*at) < PAIR_REQUEST_COOLDOWN);
+        let cooled_down = self
+            .last_request
+            .iter()
+            .any(|(fp, at)| fp == client_fingerprint && now.duration_since(*at) < PAIR_REQUEST_COOLDOWN);
+        if cooled_down {
+            return PairOutcome::NeedsApproval;
+        }
+        if self.last_request.len() >= MAX_PENDING {
+            self.last_request.remove(0);
+        }
+        self.last_request.push((client_fingerprint.to_string(), now));
+
+        let name = PairingManager::bound_peer_name(name);
 
         let offer_matches = self
             .offer
@@ -350,7 +407,7 @@ impl PairingManager {
 
         let mut session = PairingSession::begin(
             &self.identity,
-            name,
+            name.as_str(),
             device_id,
             platform,
             caps,
@@ -363,10 +420,22 @@ impl PairingManager {
             return PairOutcome::ApprovedViaCode;
         }
 
-        self.pending
-            .lock()
-            .expect("pairing mutex")
-            .push(session.clone());
+        // Dedup by fingerprint: a device that retries must refresh its existing
+        // pending session, not accumulate one per attempt.
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|s| s.peer_fingerprint() != client_fingerprint);
+        if pending.len() >= MAX_PENDING {
+            // Bounded: the oldest pending session goes, so a flood cannot grow
+            // the list (and every entry is at most a bounded name).
+            if let Some(oldest) = pending.first().cloned() {
+                eprintln!(
+                    "zkd: {MAX_PENDING} pairings already pending; dropping the request from {}",
+                    PairingManager::bound_peer_name(&oldest.peer_name)
+                );
+            }
+            pending.remove(0);
+        }
+        pending.push(session.clone());
         drop(session);
         PairOutcome::NeedsApproval
     }
@@ -410,7 +479,7 @@ impl PairingManager {
         // (fingerprint, name, code, sas, status)
         self.pending
             .lock()
-            .expect("pairing mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|s| {
                 (
@@ -445,14 +514,21 @@ impl PairingManager {
         }
     }
 
-    /// Best-effort LAN IPv4 of this host (routing-table probe, no traffic sent).
-pub fn lan_ip() -> Option<[u8; 4]> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("198.51.100.1:9").ok()?;
-    match socket.local_addr().ok()? {
-        std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()),
-        _ => None,
+    /// Truncate a peer-supplied device name to the pending-session budget.
+    ///
+    /// The name is attacker-controlled and arrives inside a 4 MiB frame; keeping
+    /// it whole in a session (and in every summary the CLI prints) is how one
+    /// request turned into megabytes of retained RAM.
+    pub fn bound_peer_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.len() <= MAX_PEER_NAME_BYTES {
+        return trimmed.to_string();
     }
+    let mut cut = MAX_PEER_NAME_BYTES;
+    while !trimmed.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &trimmed[..cut])
 }
 
 /// Host display name (for PairChallenge copy).
@@ -468,14 +544,116 @@ pub fn lan_ip() -> Option<[u8; 4]> {
         self.store.revoke(fingerprint)
     }
 
-    /// Record a successful connection (updates last_seen; used by the listener).
+    /// Record a successful connection **in memory only** (no disk write).
+    ///
+    /// This runs on every reconnect, i.e. whenever a phone wakes up, so it must
+    /// not do file I/O while the caller holds the pairing mutex. Pair it with
+    /// [`PairingManager::flush_seen`] on the supervisor's tick.
+    pub fn note_seen(&mut self, fingerprint: &str) {
+        if let Some(device) = self.store.find_mut(fingerprint) {
+            device.last_seen_ms = zk_core::pairing::now_ms();
+            self.seen_dirty = true;
+        }
+    }
+
+    /// Persist batched last-seen updates. Returns true when it wrote.
+    ///
+    /// Bounded work: at most one small JSON write per tick, and nothing at all
+    /// when no device reconnected.
+    pub fn flush_seen(&mut self) -> bool {
+        if !self.seen_dirty {
+            return false;
+        }
+        self.seen_dirty = false;
+        match self.store.persist() {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("zkd: failed to persist last-seen updates: {e}");
+                false
+            }
+        }
+    }
+
+    /// Record a successful connection immediately (durable; local CLI paths).
     pub fn store_touch(&mut self, fingerprint: &str) -> Result<(), zk_core::pairing::StoreError> {
+        self.seen_dirty = false;
         self.store.touch(fingerprint)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manager() -> PairingManager {
+        PairingManager::new(
+            zk_core::identity::Identity::generate().unwrap(),
+            DeviceStore::load_or_create(
+                tempfile::tempdir().unwrap().path().join("devices.json"),
+            )
+            .unwrap(),
+            "test-host".into(),
+        )
+    }
+
+    /// A peer name is attacker-controlled: it must be bounded.
+    #[test]
+    fn peer_names_are_bounded() {
+        assert_eq!(PairingManager::bound_peer_name("Pixel"), "Pixel");
+        let long = "x".repeat(MAX_PEER_NAME_BYTES * 4);
+        let bounded = PairingManager::bound_peer_name(&long);
+        assert!(bounded.len() <= MAX_PEER_NAME_BYTES + "…".len());
+        assert!(bounded.ends_with('…'), "the truncation is visible");
+        // Multi-byte input must not panic on a char boundary.
+        let emoji = "😀".repeat(MAX_PEER_NAME_BYTES);
+        assert!(PairingManager::bound_peer_name(&emoji).len() <= MAX_PEER_NAME_BYTES + 4);
+    }
+
+    /// Repeated unapproved requests must not grow the pending list.
+    #[test]
+    fn repeated_requests_dedup_by_fingerprint() {
+        let mut manager = manager();
+        let fp = "ab".repeat(32);
+        for _ in 0..8 {
+            let outcome = manager.handle_request("spam", 1, "android", 0, &fp, Some("000000"));
+            assert!(matches!(outcome, PairOutcome::NeedsApproval));
+        }
+        assert_eq!(
+            manager.pending_summaries().len(),
+            1,
+            "one pending session per fingerprint, not one per request"
+        );
+    }
+
+    /// A flood of *distinct* fingerprints is capped, not unbounded.
+    #[test]
+    fn the_pending_list_is_capped() {
+        let mut manager = manager();
+        for i in 0..(MAX_PENDING * 3) {
+            let fp = format!("{i:064x}");
+            manager.handle_request("flood", 1, "android", 0, &fp, None);
+        }
+        assert!(
+            manager.pending_summaries().len() <= MAX_PENDING,
+            "pending pairings are bounded at {MAX_PENDING}, got {}",
+            manager.pending_summaries().len()
+        );
+    }
+
+    /// One request per fingerprint per cooldown window.
+    #[test]
+    fn requests_are_rate_limited_per_fingerprint() {
+        let mut manager = manager();
+        let fp = "cd".repeat(32);
+        let other = "ef".repeat(32);
+        // The first request registers.
+        manager.handle_request("first", 1, "android", 0, &fp, None);
+        // Inside the cooldown the same fingerprint is ignored (no new session).
+        manager.handle_request("second", 1, "android", 0, &fp, None);
+        assert_eq!(manager.pending_summaries().len(), 1);
+        // A different fingerprint is still welcome.
+        manager.handle_request("other", 1, "android", 0, &other, None);
+        assert_eq!(manager.pending_summaries().len(), 2);
+    }
 
     /// A route table shaped like the machine this bug was found on: two Wi-Fi
     /// adapters in the same subnet, plus down bridges for Docker/LXC/libvirt.

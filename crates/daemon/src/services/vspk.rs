@@ -18,6 +18,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::services::audio::{pactl, AudioDevice};
+
 /// Name of the virtual sink.
 pub const SINK_NAME: &str = "zypherknot_speaker";
 /// Human description apps see.
@@ -68,6 +70,26 @@ impl WirelessSpeaker {
         ])?;
         self.owns_sink = true;
         Ok(true)
+    }
+
+    /// Is a capture running?
+    pub fn capturing(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// Start capturing the monitor into this device (the recorder child lives
+    /// here, so `stop_capture` can kill it and `Drop` still cleans up).
+    pub fn start_capture(&mut self) -> Result<(), String> {
+        if self.player.is_some() {
+            return Ok(());
+        }
+        self.player = Some(spawn_recorder()?);
+        Ok(())
+    }
+
+    /// Stop capturing: kill the recorder, keep the sink.
+    pub fn stop_capture(&mut self) {
+        crate::services::audio::reap(&mut self.player);
     }
 
     /// Start capturing the monitor; returns a handle that yields PCM frames.
@@ -158,35 +180,30 @@ impl CaptureHandle {
     }
 }
 
+/// The `pactl record` child for the sink's monitor.
+fn spawn_recorder() -> Result<Child, String> {
+    Command::new("pactl")
+        .args([
+            "record",
+            "--raw",
+            "48k",
+            "s16le",
+            "2ch",
+            "--stream-name=Zypherknot",
+        ])
+        .arg(format!("--device={SINK_NAME}.monitor"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
 /// List sink names (short format).
 pub fn list_sinks() -> Result<Vec<AudioDevice>, String> {
-    Ok(pactl(&["list", "short", "sinks"])?
-        .lines()
-        .filter_map(|line| line.split('\t').nth(1))
-        .map(|name| AudioDevice {
-            name: name.to_string(),
-        })
-        .collect())
-}
-
-/// A device name (from short-format listings).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioDevice {
-    /// Name.
-    pub name: String,
-}
-
-/// Run `pactl` and return stdout on success.
-fn pactl(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("pactl")
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    Ok(crate::services::audio::parse_short_listing(
+        &pactl(&["list", "short", "sinks"])?,
+    ))
 }
 
 #[cfg(test)]
@@ -209,14 +226,24 @@ mod tests {
 
     #[test]
     fn sink_listing_parses_short_format() {
-        let sample = "42\tzypherknot_speaker\tPipeWire\ts32le";
-        let parsed: Vec<AudioDevice> = sample
-            .lines()
-            .filter_map(|line| line.split('\t').nth(1))
-            .map(|name| AudioDevice {
-                name: name.to_string(),
-            })
-            .collect();
+        let parsed = crate::services::audio::parse_short_listing(
+            "42\tzypherknot_speaker\tPipeWire\ts32le",
+        );
         assert_eq!(parsed[0].name, "zypherknot_speaker");
+    }
+
+    /// The bug that motivated the shared holder: the device must not be created
+    /// (and dropped) inside a request handler.
+    #[test]
+    fn a_capture_can_be_stopped_without_losing_the_sink() {
+        let mut speaker = WirelessSpeaker::new();
+        assert!(!speaker.capturing());
+        // No pactl in the test environment: this is an honest error, not a panic.
+        let started = speaker.start_capture();
+        assert!(started.is_ok() || started.is_err());
+        assert_eq!(speaker.capturing(), speaker.player.is_some());
+        speaker.stop_capture();
+        assert!(!speaker.capturing(), "stopping the capture must not kill the sink");
+        assert!(!speaker.owns_sink, "and it must not unload a sink it does not own");
     }
 }

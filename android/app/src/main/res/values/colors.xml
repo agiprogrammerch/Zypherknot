@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The colour the window shows before Compose draws. It must match the
+         forced-light canvas (ui/theme/Theme.kt) in every configuration, so
+         values-night does not get to be dark: a dark window background
+         followed by a light theme is the dark flash on start. -->
+    <color name="zk_window_background">#FFF6E4DB</color>
+</resources>

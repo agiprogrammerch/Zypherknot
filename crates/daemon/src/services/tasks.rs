@@ -16,6 +16,13 @@ use std::path::Path;
 /// Default SIGTERM->SIGKILL grace period.
 pub const DEFAULT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Concurrent escalation threads (SIGTERM → sleep → SIGKILL).
+///
+/// One OS thread plus a `kill` subprocess per `ProcKill` used to be unbounded,
+/// so a peer could spawn threads faster than they exited. Now the escalation
+/// waits for a free slot instead.
+pub const MAX_ESCALATIONS: usize = 4;
+
 /// Send a signal immediately (used for the force path).
 pub fn send_signal_now(pid: u32, signal: i32) -> Result<(), String> {
     if pid < 2 {
@@ -134,11 +141,22 @@ pub fn terminate(pid: u32, grace: std::time::Duration) -> Result<(), String> {
     if pid_vanished(pid) {
         return Ok(());
     }
+    // Bounded: when every escalation slot is busy the escalation happens on the
+    // caller's thread (already `spawn_blocking`'d) rather than on a new one, so
+    // a burst of ProcKills cannot spawn unbounded threads.
+    if !take_escalation_slot() {
+        std::thread::sleep(grace);
+        if !pid_vanished(pid) {
+            let _ = send_signal(pid, libc_signal::SIGKILL);
+        }
+        return Ok(());
+    }
     std::thread::spawn(move || {
         std::thread::sleep(grace);
         if !pid_vanished(pid) {
             let _ = send_signal(pid, libc_signal::SIGKILL);
         }
+        release_escalation_slot();
     });
     Ok(())
 }
@@ -170,6 +188,25 @@ mod libc_signal {
     pub const SIGTERM: i32 = 15;
     /// SIGKILL (force).
     pub const SIGKILL: i32 = 9;
+}
+
+/// Bounded slot pool for escalation threads (see [`MAX_ESCALATIONS`]).
+static ESCALATION_SLOTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Reserve one escalation slot; None when the pool is exhausted.
+fn take_escalation_slot() -> bool {
+    ESCALATION_SLOTS
+        .try_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |live| (live < MAX_ESCALATIONS).then_some(live + 1),
+        )
+        .is_ok()
+}
+
+fn release_escalation_slot() {
+    ESCALATION_SLOTS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Browse a directory under `root`, jailing symlink escapes.
@@ -252,6 +289,28 @@ mod tests {
         let err = terminate(999_999_999, std::time::Duration::from_millis(50))
             .unwrap_err();
         assert!(!err.is_empty(), "a dead pid must come back as an error");
+    }
+
+    /// The concurrency bound: escalation threads never exceed the cap.
+    #[test]
+    fn escalation_threads_are_bounded() {
+        // Nobody is escalating, so a slot is free.
+        assert!(take_escalation_slot());
+        release_escalation_slot();
+
+        // Exhaust the pool and check the cap holds.
+        let mut held = 0;
+        while take_escalation_slot() {
+            held += 1;
+            assert!(held <= MAX_ESCALATIONS, "the cap must hold");
+        }
+        assert_eq!(held, MAX_ESCALATIONS);
+        for _ in 0..held {
+            release_escalation_slot();
+        }
+        // And it is usable again afterwards.
+        assert!(take_escalation_slot());
+        release_escalation_slot();
     }
 
     #[test]

@@ -225,7 +225,7 @@ async fn daemon_boot_pair_and_status() {
                 caps: 0,
                 pairing_code: String::new(),
                 device_id: 1,
-                client_fingerprint: "ff".into(),
+                client_fingerprint: "ef".repeat(32),
             }),
         ))
         .await
@@ -234,9 +234,77 @@ async fn daemon_boot_pair_and_status() {
     match refused.payload {
         Some(Payload::PairResult(r)) => {
             assert!(!r.paired);
-            assert!(r.reason.contains("protocol mismatch"));
+            assert!(r.reason.contains("protocol mismatch"), "got {}", r.reason);
         }
         other => panic!("expected refusal, got {other:?}"),
+    }
+
+    // --- SECURITY: a malformed self-asserted fingerprint is refused ---------
+    // (The TLS layer does not authenticate clients, so this string is
+    // attacker-controlled text; only 64 lowercase hex can ever be a store key.)
+    let tcp5 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls5 = connector
+        .connect(server_name().unwrap(), tcp5)
+        .await
+        .unwrap();
+    let mut stream5 = ControlStream::new(tls5);
+    stream5
+        .send_envelope(&zk_core::protocol::request(
+            60,
+            Payload::PairRequest(PairRequest {
+                device_name: "junk-fingerprint".into(),
+                platform: None,
+                protocol_version: 1,
+                caps: 0,
+                pairing_code: String::new(),
+                device_id: 1,
+                client_fingerprint: "../../etc/passwd".into(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused_fp = stream5.recv_envelope().await.unwrap().unwrap();
+    match refused_fp.payload {
+        Some(Payload::PairResult(r)) => {
+            assert!(!r.paired);
+            assert!(
+                r.reason.contains("malformed client fingerprint"),
+                "got {}",
+                r.reason
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    // A truncated protocol version must not pass: 65537 truncated to u16 is 1.
+    let tcp6 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls6 = connector
+        .connect(server_name().unwrap(), tcp6)
+        .await
+        .unwrap();
+    let mut stream6 = ControlStream::new(tls6);
+    stream6
+        .send_envelope(&zk_core::protocol::request(
+            61,
+            Payload::PairRequest(PairRequest {
+                device_name: "future".into(),
+                platform: None,
+                protocol_version: 65_537, // == 1 when truncated to u16
+                caps: 0,
+                pairing_code: String::new(),
+                device_id: 1,
+                client_fingerprint: "ab".repeat(32),
+            }),
+        ))
+        .await
+        .unwrap();
+    let refused_ver = stream6.recv_envelope().await.unwrap().unwrap();
+    match refused_ver.payload {
+        Some(Payload::PairResult(r)) => {
+            assert!(!r.paired, "a truncated version must not pair");
+            assert!(r.reason.contains("protocol mismatch"), "got {}", r.reason);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
     }
 
     // --- M1: clipboard push over the paired session ----------------------

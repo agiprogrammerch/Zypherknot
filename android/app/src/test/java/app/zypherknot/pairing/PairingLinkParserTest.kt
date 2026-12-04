@@ -10,21 +10,24 @@ import org.junit.Test
  */
 class PairingLinkParserTest {
 
+    /** A real fingerprint is a hex SHA-256: the parser enforces that shape. */
+    private val FP = "ccdff11c46199b656fa03d3ba8723204f94bee62d313bbd115958c8f378c8d34"
+
     @Test
     fun parsesCanonicalLink() {
-        val uri = "zypherknot://pair?h=192.168.1.42&p=47891&fp=ABCDEF&c=123456"
+        val uri = "zypherknot://pair?h=192.168.1.42&p=47891&fp=${FP.uppercase()}&c=123456"
         val result = PairingLinkParser.parse(uri)
         assertTrue("expected success, got $result", result is LinkParseResult.Success)
         val link = (result as LinkParseResult.Success).link
         assertEquals("192.168.1.42", link.host)
         assertEquals(47891, link.port)
-        assertEquals("abcdef", link.fingerprint) // normalized to lowercase
+        assertEquals(FP, link.fingerprint) // normalized to lowercase
         assertEquals("123456", link.code)
     }
 
     @Test
     fun percentDecodesEscapes() {
-        val uri = "zypherknot://pair?h=fe80%3A%3A1&p=47891&fp=aa&c=000000"
+        val uri = "zypherknot://pair?h=fe80%3A%3A1&p=47891&fp=$FP&c=000000"
         val link = (PairingLinkParser.parse(uri) as LinkParseResult.Success).link
         assertEquals("fe80::1", link.host)
     }
@@ -74,5 +77,42 @@ class PairingLinkParserTest {
             (PairingLinkParser.parse("zypherknot://pair?h=%zz&p=1&fp=a&c=1")
                 as LinkParseResult.Failure).error
         )
+    }
+
+    @Test
+    fun rejectsAFingerprintThatIsNotASha256() {
+        // The fingerprint is the whole authentication of a LAN peer: if it is
+        // not 64 hex characters it cannot pin a certificate, so the link is
+        // rejected here instead of failing halfway through the handshake.
+        val fp = "abc"
+        assertEquals(
+            "a 3-character fingerprint cannot pin anything",
+            LinkError.BAD_FINGERPRINT,
+            (PairingLinkParser.parse("zypherknot://pair?h=10.0.0.2&p=47891&fp=$fp&c=123456")
+                as LinkParseResult.Failure).error,
+        )
+        assertEquals(
+            LinkError.BAD_FINGERPRINT,
+            (PairingLinkParser.parse(
+                "zypherknot://pair?h=10.0.0.2&p=47891&fp=${"a".repeat(63)}&c=123456",
+            ) as LinkParseResult.Failure).error,
+        )
+    }
+
+    @Test
+    fun acceptsARealSixtyFourCharacterFingerprint() {
+        val fp = "ccdff11c46199b656fa03d3ba8723204f94bee62d313bbd115958c8f378c8d34"
+        val link = (PairingLinkParser.parse(
+            "zypherknot://pair?h=10.0.0.2&p=47891&fp=${fp.uppercase()}&c=123456",
+        ) as LinkParseResult.Success).link
+        assertEquals("normalised to lowercase", fp, link.fingerprint)
+    }
+
+    @Test
+    fun describesTheLinkForTheUi() {
+        val link = (PairingLinkParser.parse(
+            "zypherknot://pair?h=10.0.0.2&p=47891&fp=${"a".repeat(64)}&c=123456",
+        ) as LinkParseResult.Success).link
+        assertEquals("10.0.0.2:47891 · code 123456 · ${"a".repeat(12)}…", link.describe())
     }
 }

@@ -48,6 +48,22 @@ pub enum ChunkError {
     },
 }
 
+/// Device names the Windows filesystem refuses, whatever the extension.
+///
+/// A device that sends `con.txt` would otherwise create a file no Windows user
+/// (and no `cmd.exe` script) can open by that name. Reserving them costs one
+/// prefix character and removes a whole class of cross-platform support calls.
+const WINDOWS_RESERVED: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// True when a file stem is reserved by the Windows filesystem.
+pub fn is_windows_reserved(stem: &str) -> bool {
+    let stem = stem.trim().to_ascii_lowercase();
+    WINDOWS_RESERVED.contains(&stem.as_str())
+}
+
 /// A colliding-name policy: append " (n)" before the extension.
 pub fn safe_filename(raw: &str) -> String {
     // Strip any path components a device might send (defense in depth).
@@ -62,6 +78,17 @@ pub fn safe_filename(raw: &str) -> String {
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return "file".to_string();
+    }
+    // Windows refuses a whole family of stems (`con`, `nul`, `com1`, …)
+    // whatever the extension: a phone that sends "con.txt" would otherwise
+    // produce a file no Windows user can open by name. One leading underscore
+    // makes it ordinary again.
+    let (stem, extension) = match trimmed.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (trimmed, String::new()),
+    };
+    if is_windows_reserved(stem) {
+        return format!("_{stem}{extension}");
     }
     if trimmed.chars().count() > 200 {
         // Keep head + tail (extension survives), cap the result near 200 chars.
@@ -231,6 +258,29 @@ mod tests {
         assert_eq!(safe_filename("  "), "file");
         assert_eq!(safe_filename(".."), "file");
         assert_eq!(safe_filename("photo.JPG"), "photo.JPG");
+    }
+
+    #[test]
+    fn safe_filename_defuses_windows_reserved_stems() {
+        // "con.txt" is unopenable on Windows; a leading underscore fixes it.
+        assert_eq!(safe_filename("con.txt"), "_con.txt");
+        assert_eq!(safe_filename("NUL"), "_NUL");
+        assert_eq!(safe_filename("lpt9.log"), "_lpt9.log");
+        assert_eq!(safe_filename("com1"), "_com1");
+        // Ordinary names that merely start with a reserved prefix are untouched.
+        assert_eq!(safe_filename("console.txt"), "console.txt");
+        assert_eq!(safe_filename("printer.png"), "printer.png");
+        // The extension still survives clipping + the reserved rename.
+        assert!(safe_filename("aux").starts_with("_aux"));
+    }
+
+    #[test]
+    fn reserved_stems_are_case_insensitive() {
+        assert!(is_windows_reserved("CoN"));
+        assert!(is_windows_reserved(" nul "));
+        assert!(!is_windows_reserved("converse"));
+        assert!(!is_windows_reserved("com0"));
+        assert!(!is_windows_reserved("lpt10"));
     }
 
     #[test]

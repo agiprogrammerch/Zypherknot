@@ -382,11 +382,23 @@ impl DeviceStore {
 }
 
 /// Unix epoch milliseconds.
+///
+/// Thin alias of [`crate::protocol::now_ms`]: one clock helper for the whole
+/// crate instead of three copies that can drift apart.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    crate::protocol::now_ms()
+}
+
+/// True when `fingerprint` is well-formed: exactly 64 lowercase hex chars.
+///
+/// A `PairRequest`'s `client_fingerprint` is *self-asserted* over a TLS channel
+/// that does not authenticate clients (see `transport::server_config`), so it is
+/// attacker-controlled text, not an identity. The only thing that makes it safe
+/// to use is the device store: a fingerprint that is not 64 lowercase hex can
+/// never be a key in it, so it can never be paired. Rejecting malformed values
+/// at the door keeps junk out of the store, the registry and the pending list.
+pub fn is_fingerprint(fingerprint: &str) -> bool {
+    fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(unix)]
@@ -407,6 +419,35 @@ mod tests {
 
     fn identities() -> (Identity, Identity) {
         (Identity::generate().unwrap(), Identity::generate().unwrap())
+    }
+
+    #[test]
+    fn fingerprint_validation_rejects_junk() {
+        let (_, client) = identities();
+        let good = client.fingerprint();
+        assert!(is_fingerprint(good));
+        assert!(!is_fingerprint(&good.to_ascii_uppercase()), "lowercase only");
+
+        for bad in [
+            "",                                  // empty
+            "zz",                                // non-hex
+            &"a".repeat(63),                     // one short
+            &"a".repeat(65),                     // one long
+            &format!("{good} "),                 // trailing space
+            &good.replace('a', "A"),             // uppercase
+            "../../etc/passwd",                  // path junk
+            &"0".repeat(64),                     // not a real identity, still well-formed
+        ] {
+            let expect = bad.len() == 64 && bad.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            assert_eq!(is_fingerprint(bad), expect, "bad input: {bad:?}");
+        }
+        assert!(is_fingerprint(&"0".repeat(64)), "shape is what we validate");
+    }
+
+    #[test]
+    fn now_ms_is_the_shared_clock() {
+        // One implementation, not three copies that can drift.
+        assert_eq!(now_ms(), crate::protocol::now_ms());
     }
 
     #[test]

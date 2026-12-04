@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -21,9 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +45,11 @@ import app.zypherknot.ui.theme.zkCanvasBrush
  *
  * Adaptive: a rail on the left when there is room (tablets, unfolded, desktop
  * mode), a bottom bar on a phone — one layout, both shapes.
+ *
+ * The state that must survive a configuration change lives in
+ * [rememberSaveable] (the current page, the clipboard draft, the test
+ * notification title); the state that must survive the *Activity* (the link to
+ * the host) lives in [LinkBus], which the foreground service owns.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,10 +68,18 @@ fun ZypherknotApp(
     onOpenAccessibilitySettings: () -> Unit,
     onTile: (String) -> Unit,
     onHostAction: (String) -> Unit = {},
+    // The current page lives in the session (a deep link can name one), so it
+    // survives rotation instead of resetting to Devices.
+    page: ZkPage = ZkPage.Devices,
+    onPageChange: (ZkPage) -> Unit = {},
 ) {
-    var page by remember { mutableStateOf(ZkPage.Devices) }
-    var clipText by remember { mutableStateOf("") }
-    var notifyTitle by remember { mutableStateOf("") }
+    var clipText by rememberSaveable { mutableStateOf("") }
+    var notifyTitle by rememberSaveable { mutableStateOf("") }
+    // Rotation is not the end of a scroll: keep the offset rather than
+    // snapping the user back to the top of the page they were reading.
+    val scroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -76,7 +89,7 @@ fun ZypherknotApp(
         val wide = maxWidth >= 600.dp
         Row(modifier = Modifier.fillMaxSize()) {
             if (wide) {
-                ZkRail(page = page, onSelect = { page = it })
+                ZkRail(page = page, onSelect = onPageChange)
             }
             Scaffold(
                 containerColor = Color.Transparent,
@@ -90,7 +103,7 @@ fun ZypherknotApp(
                 },
                 bottomBar = {
                     if (!wide) {
-                        ZkBottomBar(page = page, onSelect = { page = it })
+                        ZkBottomBar(page = page, onSelect = onPageChange)
                     }
                 },
             ) { inner ->
@@ -98,7 +111,7 @@ fun ZypherknotApp(
                     modifier = Modifier
                         .padding(inner)
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(scroll),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -192,16 +205,5 @@ private fun ZkBottomBar(page: ZkPage, onSelect: (ZkPage) -> Unit) {
                 label = { Text(destination.label) },
             )
         }
-    }
-}
-
-/** Validate a pairing link and return the message the UI shows. */
-internal fun validatePairingLink(uri: String): String {
-    val parsed = app.zypherknot.pairing.PairingLinkParser.parse(uri.trim())
-    return when (parsed) {
-        is app.zypherknot.pairing.LinkParseResult.Success ->
-            "Parsed OK — ${parsed.link.describe()}\n(Wire client lands with M1)"
-
-        is app.zypherknot.pairing.LinkParseResult.Failure -> "Rejected: ${parsed.error}"
     }
 }

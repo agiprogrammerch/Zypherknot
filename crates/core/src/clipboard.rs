@@ -18,6 +18,19 @@ pub const MAX_IMAGE_BYTES: usize = crate::protocol::CLIP_IMAGE_MAX_BYTES;
 /// History depth (last 50 items).
 pub const HISTORY_DEPTH: usize = 50;
 
+/// Total bytes the history may retain, **all entries together**.
+///
+/// The per-entry cap ([`MAX_IMAGE_BYTES`]) alone leaves a worst case of
+/// `HISTORY_DEPTH x MAX_IMAGE_BYTES` = 100 MiB, which blows the daemon's
+/// ≤ 12 MB idle budget in `docs/MEMORY_BUDGET.md`. 8 MiB total keeps the
+/// worst case at one max-size image plus a handful of text entries, and the
+/// entry cap still applies per payload.
+///
+/// Note for the memory-budget doc: it says images are "capped at 8 MB" while
+/// the code caps a single image at 2 MiB; this constant is the *aggregate* cap
+/// and is the number the daemon actually enforces.
+pub const HISTORY_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
 /// A clipboard payload, host or device side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipPayload {
@@ -128,13 +141,15 @@ pub struct ClipEntry {
 
 /// Ring buffer of recent clipboard items (newest last).
 ///
-/// Bounded two ways: entry count ([`HISTORY_DEPTH`]) and image size
-/// ([`MAX_IMAGE_BYTES`] per payload) — memory stays flat no matter how much
-/// the user copies.
+/// Bounded three ways: entry count ([`HISTORY_DEPTH`]), aggregate bytes
+/// ([`HISTORY_TOTAL_BYTES`]) and image size ([`MAX_IMAGE_BYTES`] per payload) —
+/// memory stays flat no matter how much the user copies.
 #[derive(Debug)]
 pub struct History {
     entries: VecDeque<ClipEntry>,
     next_revision: u32,
+    /// Bytes currently retained (sum of `payload.approx_bytes()`).
+    total_bytes: usize,
 }
 
 impl Default for History {
@@ -149,6 +164,23 @@ impl History {
         Self {
             entries: VecDeque::new(),
             next_revision: 1,
+            total_bytes: 0,
+        }
+    }
+
+    /// Bytes currently retained across all entries (the real memory footprint).
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    /// Evict oldest entries until `bytes` fit in the aggregate budget.
+    fn make_room(&mut self, bytes: usize) {
+        while self.total_bytes + bytes > HISTORY_TOTAL_BYTES {
+            let Some(oldest) = self.entries.pop_front() else {
+                self.total_bytes = 0;
+                return;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(oldest.payload.approx_bytes());
         }
     }
 
@@ -191,9 +223,13 @@ impl History {
             revision,
             timestamp_ms: now_ms,
         };
+        self.make_room(entry.payload.approx_bytes());
+        self.total_bytes += entry.payload.approx_bytes();
         self.entries.push_back(entry.clone());
         while self.entries.len() > HISTORY_DEPTH {
-            self.entries.pop_front();
+            if let Some(oldest) = self.entries.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(oldest.payload.approx_bytes());
+            }
         }
         Some(entry)
     }
@@ -211,9 +247,13 @@ impl History {
             revision,
             timestamp_ms: now_ms,
         };
+        self.make_room(entry.payload.approx_bytes());
+        self.total_bytes += entry.payload.approx_bytes();
         self.entries.push_back(entry.clone());
         while self.entries.len() > HISTORY_DEPTH {
-            self.entries.pop_front();
+            if let Some(oldest) = self.entries.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(oldest.payload.approx_bytes());
+            }
         }
         if revision >= self.next_revision {
             self.next_revision = revision.wrapping_add(1);
@@ -299,6 +339,69 @@ mod tests {
         assert_eq!(oldest_kept.payload, text("item 70"));
         let newest = history.tail(1).next().unwrap();
         assert_eq!(newest.payload, text("item 119"));
+    }
+
+    #[test]
+    fn history_is_bounded_by_total_bytes_not_just_entry_count() {
+        // The real bug: 50 entries x 2 MiB = 100 MiB retained against a 12 MB
+        // daemon budget. The aggregate cap must bite long before the count does.
+        let mut history = History::new();
+        let big = || ClipPayload::Image {
+            mime: "image/png".into(),
+            data: vec![0u8; MAX_IMAGE_BYTES],
+        };
+        for i in 0..HISTORY_DEPTH {
+            // Each image is unique, so nothing dedups.
+            let mut payload = big();
+            payload = match payload {
+                ClipPayload::Image { mime, mut data } => {
+                    data[0] = i as u8;
+                    ClipPayload::Image { mime, data }
+                }
+                other => other,
+            };
+            history.push(payload, i as u64);
+        }
+        assert!(
+            history.total_bytes() <= HISTORY_TOTAL_BYTES,
+            "aggregate cap must hold: {} B retained",
+            history.total_bytes()
+        );
+        assert!(
+            history.len() < HISTORY_DEPTH,
+            "entries are evicted by bytes: {} kept",
+            history.len()
+        );
+    }
+
+    #[test]
+    fn total_bytes_tracking_stays_accurate_across_eviction() {
+        let mut history = History::new();
+        for i in 0..200 {
+            history.push(text(&format!("item {i}")), i as u64);
+        }
+        let expected: usize = history
+            .tail(HISTORY_DEPTH)
+            .map(|e| e.payload.approx_bytes())
+            .sum();
+        assert_eq!(history.total_bytes(), expected);
+        assert!(history.total_bytes() < HISTORY_TOTAL_BYTES);
+    }
+
+    #[test]
+    fn a_remote_push_also_respects_the_aggregate_cap() {
+        let mut history = History::new();
+        for i in 0..HISTORY_DEPTH {
+            let mut payload = ClipPayload::Image {
+                mime: "image/png".into(),
+                data: vec![0u8; MAX_IMAGE_BYTES],
+            };
+            if let ClipPayload::Image { data, .. } = &mut payload {
+                data[0] = i as u8;
+            }
+            history.push_remote(payload, i as u32 + 1, i as u64);
+        }
+        assert!(history.total_bytes() <= HISTORY_TOTAL_BYTES);
     }
 
     #[test]

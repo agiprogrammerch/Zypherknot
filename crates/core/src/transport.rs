@@ -173,9 +173,25 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 /// Server-side config for `zkd` using the daemon's identity.
 ///
-/// Client certificates are *not* requested at the TLS layer: peer identity is
-/// established by the pairing protocol (M0.6) and the client pins us, not the
-/// other way around, until approval completes.
+/// # Client authentication — known limitation (documented, not fixed here)
+///
+/// This uses [`rustls::ServerConfig::with_no_client_auth`], so the TLS layer
+/// does **not** authenticate the peer. Consequences, stated plainly:
+///
+/// - `PairRequest.client_fingerprint` is *self-asserted* text that any peer can
+///   set to any value. It is therefore **not** an identity, and must never be
+///   trusted as one.
+/// - The pairing store is the only authority: a fingerprint that is not a key
+///   in it can never be paired (`PairingManager::handle_request` returns
+///   `NeedsApproval`, and approval is a human action). The listener therefore
+///   rejects `PairRequest`s whose fingerprint is not 64 lowercase hex
+///   ([`crate::pairing::is_fingerprint`]) and uses the fingerprint for nothing
+///   beyond the store/registry key.
+/// - What *does* authenticate the link: the host certificate the client pins
+///   (see [`PinnedCertVerifier`]), plus the out-of-band QR code / SAS the human
+///   compares. Mutual client certs (or a per-session token derived from one)
+///   would close the impersonation gap properly — that is out of scope here and
+///   is recorded as a follow-up in the audit report.
 pub fn server_config(identity: &Identity) -> Result<rustls::ServerConfig, TransportError> {
     let certs = vec![CertificateDer::from(identity.cert_der().to_vec())];
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(identity.key_der().to_vec()));
@@ -378,7 +394,11 @@ where
     }
 
     /// Drain pushed envelopes until the channel closes.
-    pub async fn run_pump(&mut self, mut rx: tokio::sync::mpsc::UnboundedReceiver<Envelope>) {
+    ///
+    /// Bounded receiver on purpose (docs/MEMORY_BUDGET.md): a peer that stops
+    /// reading its socket fills the queue and the session is dropped rather
+    /// than growing the daemon's heap.
+    pub async fn run_pump(&mut self, mut rx: tokio::sync::mpsc::Receiver<Envelope>) {
         while let Some(envelope) = rx.recv().await {
             if self.send_envelope(&envelope).await.is_err() {
                 break; // device vanished: the session task cleans up

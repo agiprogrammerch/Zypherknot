@@ -1,32 +1,45 @@
 package app.zypherknot
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import app.zypherknot.core.ControlClient
-import app.zypherknot.core.PairingIdentity
+import app.zypherknot.core.LinkBus
+import app.zypherknot.core.LinkController
 import app.zypherknot.core.Protocol
+import app.zypherknot.pairing.LinkError
 import app.zypherknot.pairing.LinkParseResult
 import app.zypherknot.pairing.PairingLinkParser
-import app.zypherknot.ui.HostLink
 import app.zypherknot.ui.LinkState
+import app.zypherknot.ui.PairingNotice
+import app.zypherknot.ui.ZkPage
+import app.zypherknot.ui.ZkSession
 import app.zypherknot.ui.ZypherknotApp
 import app.zypherknot.ui.localDevice
+import app.zypherknot.ui.pairingNotice
 import app.zypherknot.ui.theme.ZypherknotTheme
 
 /**
  * The Zypherknot client shell.
  *
  * Everything visual lives in [app.zypherknot.ui] (theme, components, pages);
- * this activity only reads platform state, owns the control-plane client and
- * hands the results over, so the UI stays a function of facts it is given.
+ * this activity only reads platform state, asks the foreground service to
+ * connect, and shows what the service reports. The connection itself is owned
+ * by [ZypherknotService] — an always-on client cannot live inside an Activity
+ * — so there is nothing to tear down on rotation, and the link survives the
+ * screen going off.
  */
 class MainActivity : ComponentActivity() {
 
@@ -34,20 +47,15 @@ class MainActivity : ComponentActivity() {
     private val listenerOn = mutableStateOf(false)
 
     /**
-     * Pairing state, owned by the activity so the deep link, the paste field
-     * and a scanned QR all land in the same place.
+     * Pairing + link state that survives rotation (see [ZkSession]).
+     *
+     * The identity and the control client are deliberately *not* created here:
+     * they belong to the process-scoped [LinkController], and constructing them
+     * in onDestroy just to stop them was exactly the leak we removed.
      */
-    private val pairUri = mutableStateOf("")
-    private val pairResult = mutableStateOf<String?>(null)
-
-    /** The live link state, as reported by the control client. */
-    private val hostLink = mutableStateOf(HostLink())
-
-    /** The phone's stable identity on the control plane. */
-    private val identity by lazy { PairingIdentity(this) }
-
-    /** Talks to the host over TLS: pairing, approval, keepalive. */
-    private val client by lazy { ControlClient(identity) { state -> hostLink.value = state } }
+    private val session: ZkSession by lazy {
+        ViewModelProvider(this)[ZkSession::class.java].also { it.attach() }
+    }
 
     /** QR scan: the library's activity answers with the decoded link. */
     private val scanner = registerForActivityResult(ScanContract()) { result ->
@@ -55,7 +63,6 @@ class MainActivity : ComponentActivity() {
         if (scanned.isEmpty()) {
             toast("No code scanned")
         } else {
-            pairUri.value = scanned
             connect(scanned)
         }
     }
@@ -63,7 +70,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         listenerOn.value = notificationListenerEnabled()
-        pairUri.value = intent?.data?.toString().orEmpty()
+        // The link belongs to the service, not to this Activity: opening the UI
+        // asks the service to bring back the host we last paired with instead
+        // of demanding a fresh QR.
+        restoreRememberedLink()
+        handleIntent(intent)
         setContent {
             ZypherknotTheme {
                 val device = localDevice(
@@ -75,30 +86,39 @@ class MainActivity : ComponentActivity() {
                 )
                 ZypherknotApp(
                     device = device,
-                    link = hostLink.value,
+                    link = session.hostLink,
                     listenerEnabled = listenerOn.value,
-                    pairUri = pairUri.value,
-                    pairResult = pairResult.value,
+                    pairUri = session.pairUri,
+                    pairResult = session.pairResult,
                     onPairUriChange = {
-                        pairUri.value = it
-                        pairResult.value = null
+                        session.pairUri = it
+                        session.pairResult = null
                     },
-                    onValidatePairing = { connect(pairUri.value) },
+                    onValidatePairing = { connect(session.pairUri) },
                     onScanQr = { scanQr() },
                     onOpenNotificationAccess = { openNotificationAccess() },
                     onOpenAccessibilitySettings = { openAccessibilitySettings() },
                     onTile = { tile -> toastTile(tile) },
                     onHostAction = { action -> toastTile(action) },
+                    page = session.page,
+                    onPageChange = { session.page = it },
                 )
             }
         }
     }
 
+    /**
+     * A pairing link (or a page link) arriving while the app is already open.
+     *
+     * Reachable only because the manifest declares `launchMode="singleTop"`:
+     * without it every `zypherknot://pair?...` tap started a *second*
+     * MainActivity, so the link landed in the new instance's `getIntent()` and
+     * this callback never ran (leaving a duplicate entry in the back stack).
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // A pairing link arriving while the app is already open.
-        pairUri.value = intent.data?.toString().orEmpty()
+        handleIntent(intent)
     }
 
     /** Re-read the listener state when we come back from Settings. */
@@ -107,35 +127,95 @@ class MainActivity : ComponentActivity() {
         listenerOn.value = notificationListenerEnabled()
     }
 
+    /**
+     * Nothing to tear down: the connection belongs to the foreground service
+     * and outlives this Activity by design, and the session state belongs to
+     * the ViewModel, which clears itself when the Activity is finished for
+     * good. Stopping the link here is what used to drop it on every rotation.
+     */
     override fun onDestroy() {
         super.onDestroy()
-        client.stop()
+    }
+
+    /**
+     * Handle an incoming link: `zypherknot://pair?...` connects to the host it
+     * names, `zypherknot://ui/<page>` opens that page.
+     */
+    /**
+     * Bring back the host we last paired with.
+     *
+     * Only when nothing is already happening: a live (or in-flight) link must
+     * not be interrupted by opening the app.
+     */
+    private fun restoreRememberedLink() {
+        if (LinkController.rememberedLink(this) == null) return
+        if (LinkBus.current.state != LinkState.IDLE) return
+        ZypherknotService.start(this)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "zypherknot") return
+        when (data.host) {
+            "pair" -> {
+                val uri = data.toString()
+                session.pairUri = uri
+                connect(uri)
+            }
+
+            // A deep link can ask for a page: zypherknot://ui/media.
+            else -> session.page = ZkPage.named(data.host)
+        }
     }
 
     /** Parse a link and connect to the host it names. */
     private fun connect(uri: String) {
         val trimmed = uri.trim()
         if (trimmed.isEmpty()) {
-            pairResult.value = "Paste or scan a pairing link first"
+            session.pairResult = "Paste or scan a pairing link first"
             return
         }
-        pairResult.value = when (val parsed = PairingLinkParser.parse(trimmed)) {
-            is LinkParseResult.Failure -> "Rejected: ${parsed.error}"
-            is LinkParseResult.Success -> {
-                hostLink.value = HostLink(
-                    host = parsed.link.host,
-                    state = LinkState.CONNECTING,
-                    detail = "contacting ${parsed.link.host}:${parsed.link.port}",
-                )
+        when (val notice = pairingNotice(trimmed)) {
+            is PairingNotice.Empty -> session.pairResult = "Paste or scan a pairing link first"
+
+            is PairingNotice.Rejected ->
+                session.pairResult = "Rejected: ${linkErrorCopy(notice.error)}"
+
+            is PairingNotice.Ready -> {
+                val parsed = PairingLinkParser.parse(trimmed)
+                if (parsed !is LinkParseResult.Success) {
+                    session.pairResult = "Rejected: the link disappeared"
+                    return
+                }
+                val link = parsed.link
+                // One connection per process: a second "Connect" while a link
+                // is already coming up would start a second writer on the same
+                // socket (interleaved frames) and a second reader racing on the
+                // same state.
+                if (LinkController.isBusy(link.host)) {
+                    session.pairResult = "Already connecting to ${link.host}"
+                    return
+                }
+                session.pairResult = "Connecting to ${link.host}…"
                 val label = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                client.connect(
-                    link = parsed.link,
+                LinkController.connect(
+                    context = this,
+                    link = link,
                     deviceName = label.ifEmpty { "Android device" },
-                    deviceLabel = label,
+                    deviceLabel = label.ifEmpty { "Android device" },
                 )
-                "Connecting to ${parsed.link.host}…"
             }
         }
+    }
+
+    /** Human copy for a parse failure (stable, so it can be translated). */
+    private fun linkErrorCopy(error: LinkError): String = when (error) {
+        LinkError.BAD_SCHEME -> "not a zypherknot:// link"
+        LinkError.BAD_ACTION -> "not a pairing link"
+        LinkError.MISSING_FIELD -> "the link is missing a field"
+        LinkError.BAD_ESCAPE -> "the link has a broken escape"
+        LinkError.BAD_PORT -> "the port is not a number in range"
+        LinkError.BAD_FINGERPRINT -> "the host fingerprint is not a SHA-256"
     }
 
     /** Open the camera scanner; fall back to advice when none is installed. */
@@ -166,20 +246,60 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * Send the user to the notification-access screen — and ask for the runtime
+     * notification permission at the same moment.
+     *
+     * `POST_NOTIFICATIONS` is declared in the manifest, but from targetSdk 33 up
+     * a declared permission is not a granted one: without this call every
+     * notification from the app (the always-on foreground service's included)
+     * stays invisible until the user grants it, and nothing prompts them.
+     */
     private fun openNotificationAccess() {
+        requestNotificationPermission()
         startActivity(
             Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
 
-    /** A short message for the user. */
-    private fun toast(message: String) {
-        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    /**
+     * Ask for the runtime notification permission (API 33+ only — below that a
+     * permission declared in the manifest is a granted one).
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATIONS,
+        )
     }
 
-    /** Tiles tell the user where they lead until the control client lands. */
+    /** A short message for the user. */
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Tiles tell the user where they lead, honestly: a tile enabled because a
+     * host is linked must not claim the host is not linked yet, so the copy
+     * follows the link state.
+     */
     private fun toastTile(tile: String) {
-        toast("$tile — available once a host is paired")
+        val link = session.hostLink
+        val message = if (link.connected) {
+            "$tile: not in this build yet — it arrives with the M1 control client"
+        } else {
+            "$tile — available once a host is paired"
+        }
+        toast(message)
+    }
+
+    private companion object {
+        const val REQUEST_NOTIFICATIONS = 4101
     }
 }

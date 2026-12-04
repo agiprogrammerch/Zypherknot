@@ -157,6 +157,13 @@ impl CallSnapshot {
 }
 
 /// Registry of per-device call states (bounded: one entry per connected device).
+///
+/// Note on its role: the live control-plane path records call state on the
+/// device's Connection (/), so  in the CLI and the
+/// dashboard read it from there. This type is the standalone aggregate view -
+/// a  keyed by device name - kept for callers that want one object
+/// without the connection registry, and for both views to be checked against
+/// each other in the tests below.
 #[derive(Debug, Default)]
 pub struct CallRegistry {
     calls: HashMap<String, CallSnapshot>,

@@ -40,6 +40,12 @@ jobs:
           version="${tag#v}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Android's version code must only ever grow: derive it from the tag
+          # (major.minor.patch -> major*1e6 + minor*1e3 + patch) so an upgrade
+          # never ships with a lower code than what is already installed.
+          code="$(printf '%s' "$version" | awk -F. '{printf "%d%03d%03d", $1, $2, $3}')"
+          echo "versionCode=$code" >> "$GITHUB_OUTPUT"
+          echo "versionName=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install build dependencies
         run: |
@@ -106,7 +112,9 @@ jobs:
         # fetched, so a cold cache can fail on a retryable network error.
         run: |
           for attempt in 1 2 3; do
-            ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test && break
+            ./gradlew --no-daemon assembleDebug assembleRelease lintDebug test \
+              -PversionCode=${{ steps.release.outputs.versionCode }} \
+              -PversionName=${{ steps.release.outputs.versionName }} && break
             [ "$attempt" = 3 ] && exit 1
             echo "gradle attempt $attempt failed (likely a 429); retrying in 30s"
             sleep 30

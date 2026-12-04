@@ -17,6 +17,8 @@
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 
+use crate::services::audio::pactl;
+
 /// Name of the virtual sink.
 pub const SINK_NAME: &str = "zypherknot_mic";
 /// Name of the virtual source apps select.
@@ -24,12 +26,8 @@ pub const SOURCE_NAME: &str = "Zypherknot_Mic";
 /// Human description.
 pub const SOURCE_DESCRIPTION: &str = "Zypherknot Microphone";
 
-/// One line of pactl output (name = description columns).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioDevice {
-    /// Module/device name.
-    pub name: String,
-}
+/// Re-exported so callers can keep `use crate::services::vmic::AudioDevice`.
+pub use crate::services::audio::AudioDevice;
 
 /// The virtual microphone.
 pub struct VirtualMic {
@@ -79,6 +77,16 @@ impl VirtualMic {
         ])?;
         self.owns_modules = true;
         Ok(true)
+    }
+
+    /// Is the playback process running?
+    pub fn playing(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// Stop the playback process (keeps the modules — Drop unloads them).
+    pub fn stop_playback(&mut self) {
+        crate::services::audio::reap(&mut self.player);
     }
 
     /// Start (or reuse) the playback process for the virtual source.
@@ -152,28 +160,10 @@ pub fn unload_modules_for(needle: &str) {
 
 /// List source names (short format).
 pub fn list_sources() -> Result<Vec<AudioDevice>, String> {
-    let output = pactl(&["list", "short", "sources"])?;
-    // `<idx>\t<name>\t<...>` — take column 2.
-    Ok(output
-        .lines()
-        .filter_map(|line| line.split('\t').nth(1))
-        .map(|name| AudioDevice {
-            name: name.to_string(),
-        })
-        .collect())
-}
-
-/// Run `pactl` and return stdout on success.
-fn pactl(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("pactl")
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    // `<idx>	<name>	<...>` — take column 2.
+    Ok(crate::services::audio::parse_short_listing(
+        &pactl(&["list", "short", "sources"])?,
+    ))
 }
 
 #[cfg(test)]
@@ -189,14 +179,19 @@ mod tests {
     #[test]
     fn source_listing_parses_short_format() {
         // Deterministic parse check on the documented column layout.
-        let sample = "57\talsa_input.pci-0000.analog-stereo\tPipeWire\ts32le";
-        let parsed: Vec<AudioDevice> = sample
-            .lines()
-            .filter_map(|line| line.split('\t').nth(1))
-            .map(|name| AudioDevice {
-                name: name.to_string(),
-            })
-            .collect();
+        let parsed = crate::services::audio::parse_short_listing(
+            "57\talsa_input.pci-0000.analog-stereo\tPipeWire\ts32le",
+        );
         assert_eq!(parsed[0].name, "alsa_input.pci-0000.analog-stereo");
+    }
+
+    /// Stopping playback must not unload the modules (that is the Drop trap).
+    #[test]
+    fn stopping_playback_keeps_the_modules() {
+        let mut mic = VirtualMic::new();
+        assert!(!mic.playing());
+        mic.stop_playback();
+        assert!(!mic.playing());
+        assert!(!mic.owns_modules, "nothing was created, so nothing may be owned");
     }
 }

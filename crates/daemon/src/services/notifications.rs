@@ -13,6 +13,13 @@ use zbus::zvariant::Value;
 
 use zk_core::protocol::{Envelope, Kind, NotifAction, NotifPush, Payload};
 
+/// Maximum action buttons one mirrored notification may carry.
+///
+/// The frame cap (4 MiB) is the only bound the action list had, so a peer could
+/// post a notification with tens of thousands of actions and have us build a
+/// D-Bus message out of them.
+pub const MAX_ACTIONS: usize = 8;
+
 /// Bus destination for the freedesktop notification service.
 const DESTINATION: &str = "org.freedesktop.Notifications";
 /// Object path + interface (freeDesktop spec).
@@ -62,12 +69,22 @@ impl DesktopNotification {
         } else {
             push.text.clone()
         };
+        // Bounded: the desktop (and our own action-click routing) only ever
+        // shows a handful of buttons.
         let actions = push
             .actions
             .iter()
+            .take(MAX_ACTIONS)
             .enumerate()
             .map(|(index, action)| (action_key(index), action.label.clone()))
             .collect();
+        if push.actions.len() > MAX_ACTIONS {
+            eprintln!(
+                "zkd: notification from {} carried {} actions; keeping {MAX_ACTIONS}",
+                push.package_name,
+                push.actions.len()
+            );
+        }
         Self {
             summary: push.title.clone(),
             body,
@@ -226,6 +243,24 @@ mod tests {
         empty.text.clear();
         let fallback = DesktopNotification::from_push(&empty);
         assert_eq!(fallback.body, "com.whatsapp");
+    }
+
+    /// A peer cannot make us build an unbounded action list.
+    #[test]
+    fn the_action_list_is_capped() {
+        let mut push = push();
+        for i in 0..(MAX_ACTIONS * 3) {
+            push.actions.push(zk_core::protocol::NotificationAction {
+                label: format!("action {i}"),
+                index: i as i32,
+                accepts_reply: false,
+            });
+        }
+        let notification = DesktopNotification::from_push(&push);
+        assert_eq!(notification.actions.len(), MAX_ACTIONS);
+        let args = notify_args(&notification);
+        // Every action is a (key, label) pair, still bounded.
+        assert_eq!(args.5.len(), MAX_ACTIONS * 2);
     }
 
     #[test]

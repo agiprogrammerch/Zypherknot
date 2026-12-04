@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- API 24 dark-mode variant: applied before Compose draws, so the window
-     background matches the dark theme instead of flashing white. -->
+<!-- Night variant: the same window background as the day theme.
+     ZypherknotTheme forces the light canvas (ui/theme/Theme.kt), so a dark
+     window background here would flash dark on start for dark-mode users. The
+     night variant therefore only keeps the system bars transparent. -->
 <resources>
     <style name="Theme.Zypherknot" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/background_dark</item>
+        <item name="android:windowBackground">@color/zk_window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

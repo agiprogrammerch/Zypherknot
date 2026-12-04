@@ -14,8 +14,13 @@ android {
         // gated by Build.VERSION checks (verified by lint's NewApi check in CI).
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        // Overridable so a release can derive a monotonic versionCode from its
+        // tag (-PversionCode=… -PversionName=…). Android refuses upgrades whose
+        // versionCode is not strictly greater, so a hardcoded code would let a
+        // v1.1.0 build ship with a LOWER code than v1.0.1. The values below are
+        // only the local-build defaults.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Compose pulls a lot of methods; on API < 21 this would need the

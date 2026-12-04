@@ -54,6 +54,9 @@ pub struct Shared {
     last_status: Rc<RefCell<Option<Value>>>,
     /// Builds the pairing card whenever a fresh offer arrives.
     pair_card: Rc<RefCell<Option<PairCardBuilder>>>,
+    /// (page, source) pairs with a request in flight, so a daemon that hangs
+    /// cannot pile up one blocked thread per slot per tick. Main-thread only.
+    in_flight: Rc<RefCell<std::collections::HashSet<(String, &'static str)>>>,
 }
 
 impl Shared {
@@ -72,6 +75,7 @@ impl Shared {
             daemon_running: Rc::new(Cell::new(false)),
             last_status: Rc::new(RefCell::new(None)),
             pair_card: Rc::new(RefCell::new(None)),
+            in_flight: Rc::new(RefCell::new(std::collections::HashSet::new())),
         }
     }
 
@@ -203,13 +207,24 @@ impl Shared {
     }
 
     /// Refresh every page slot from the daemon.
+    ///
+    /// A slot with a request still in flight is skipped: the UDS client allows a
+    /// 5 s read timeout (`crates/core/src/client.rs`), so a daemon that stops
+    /// answering would otherwise have every tick fire a fresh request per slot
+    /// and churn a blocked thread each until it recovered.
     pub fn refresh(&self) {
         for (name, page) in self.pages.borrow().iter() {
             for slot in &page.slots {
+                let key = (name.clone(), slot.source);
+                if !self.in_flight.borrow_mut().insert(key.clone()) {
+                    continue; // this slot is still waiting on the daemon
+                }
                 let page_name = name.clone();
                 let source = slot.source;
                 let target = slot.target.clone();
+                let in_flight = self.in_flight.clone();
                 fetch(request_for(source), move |response| {
+                    in_flight.borrow_mut().remove(&(page_name.clone(), source));
                     shared().note_daemon(&response);
                     crate::pages::render(&page_name, source, &target, &response);
                 });
@@ -439,5 +454,34 @@ mod tests {
         assert_eq!(Shared::theme_label_of("light"), "Light");
         assert_eq!(Shared::theme_label_of("dark"), "Dark");
         assert_eq!(Shared::theme_label_of("auto"), "Auto (system)");
+    }
+}
+#[cfg(test)]
+mod in_flight_tests {
+    use super::*;
+
+    /// The guard is a plain set: inserting twice is the signal "already waiting".
+    #[test]
+    fn a_busy_slot_is_not_refired() {
+        let in_flight: Rc<RefCell<std::collections::HashSet<(String, &'static str)>>> =
+            Rc::new(RefCell::new(std::collections::HashSet::new()));
+        let key = ("devices".to_string(), "status");
+
+        assert!(in_flight.borrow_mut().insert(key.clone()), "first insert is new");
+        assert!(!in_flight.borrow_mut().insert(key.clone()), "second insert means busy");
+
+        // After the answer arrives the slot may fire again.
+        in_flight.borrow_mut().remove(&key);
+        assert!(in_flight.borrow_mut().insert(key), "the slot is free again");
+    }
+
+    #[test]
+    fn slots_are_tracked_independently() {
+        let in_flight: Rc<RefCell<std::collections::HashSet<(String, &'static str)>>> =
+            Rc::new(RefCell::new(std::collections::HashSet::new()));
+        assert!(in_flight.borrow_mut().insert(("devices".into(), "status")));
+        assert!(in_flight.borrow_mut().insert(("devices".into(), "battery")));
+        assert!(in_flight.borrow_mut().insert(("media".into(), "players")));
+        assert_eq!(in_flight.borrow().len(), 3, "one entry per slot, not per page");
     }
 }

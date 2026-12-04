@@ -19,6 +19,9 @@ pub const MAX_TOKENS: usize = 16;
 /// Default token lifetime.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Entropy in a token secret (128 bits, hex-encoded to 32 chars).
+pub const SECRET_BYTES: usize = 16;
+
 /// A guest token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
@@ -64,25 +67,22 @@ impl Portal {
     }
 
     /// Issue a new guest token. Returns the secret (shown once).
+    ///
+    /// 128 bits from the OS CSPRNG. The old implementation seeded a linear
+    /// congruential generator with `SystemTime::now().as_nanos()` and printed
+    /// four of its words as the secret: knowing (or guessing to the nanosecond)
+    /// the mint time reproduces the whole token, and an attacker who observes
+    /// one token can predict the next.
     pub fn issue(&self, label: &str) -> Result<Token, String> {
-        use std::fmt::Write as _;
-        let mut tokens = self.tokens.lock().map_err(|_| "portal mutex poisoned")?;
+        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         tokens.retain(|t| !t.is_expired(DEFAULT_TTL));
         if tokens.len() >= MAX_TOKENS {
             return Err(format!("portal already has {MAX_TOKENS} active tokens"));
         }
 
-        // 128 bits from the process entropy mix (guest tokens are not keys;
-        // the TLS layer is what protects the link).
-        let mut secret = String::with_capacity(32);
-        let mut seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        for _ in 0..4 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let word = (seed >> 33) as u32;
-            let _ = write!(secret, "{word:08x}");
+        let secret = zk_core::entropy::random_hex(SECRET_BYTES);
+        if secret.len() != SECRET_BYTES * 2 {
+            return Err("cannot gather entropy for a portal token".into());
         }
         let token = Token {
             secret,
@@ -94,20 +94,28 @@ impl Portal {
     }
 
     /// Validate a presented secret.
+    ///
+    /// Compared in constant time: `==` on `str` short-circuits, which leaks how
+    /// many leading bytes of the secret a guesser got right.
     pub fn validate(&self, secret: &str) -> Result<(), String> {
-        let tokens = self.tokens.lock().map_err(|_| "portal mutex poisoned")?;
-        if tokens.iter().any(|t| t.secret == secret && !t.is_expired(DEFAULT_TTL)) {
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        let presented = secret.trim().as_bytes();
+        let matched = tokens
+            .iter()
+            .filter(|t| !t.is_expired(DEFAULT_TTL))
+            .any(|t| zk_core::entropy::constant_time_eq(t.secret.as_bytes(), presented));
+        if matched {
             Ok(())
         } else {
             Err("invalid or expired portal token".into())
         }
     }
 
-    /// Revoke a token.
+    /// Revoke a token (constant-time match, poisoning-tolerant).
     pub fn revoke(&self, secret: &str) -> bool {
         let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         let before = tokens.len();
-        tokens.retain(|t| t.secret != secret);
+        tokens.retain(|t| !zk_core::entropy::constant_time_eq(t.secret.as_bytes(), secret.as_bytes()));
         before != tokens.len()
     }
 
@@ -148,6 +156,40 @@ mod tests {
         assert_eq!(token.secret.len(), 32);
         assert!(portal.validate(&token.secret).is_ok());
         assert!(portal.validate("nope").is_err());
+    }
+
+    /// Tokens must come from the OS CSPRNG, never a clock-seeded LCG.
+    #[test]
+    fn tokens_are_csprng_not_clock_seeded() {
+        let portal = portal();
+        let mut secrets = Vec::new();
+        for i in 0..MAX_TOKENS {
+            let token = portal.issue(&format!("g{i}")).unwrap();
+            assert_eq!(token.secret.len(), SECRET_BYTES * 2);
+            assert!(
+                token.secret.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+            secrets.push(token.secret);
+        }
+        let unique: std::collections::HashSet<&String> = secrets.iter().collect();
+        assert_eq!(unique.len(), secrets.len(), "no two tokens may collide");
+
+        // A secret that shares a long prefix with a real one must not validate.
+        let near = format!("{}0", &secrets[0][..SECRET_BYTES * 2 - 1]);
+        assert!(portal.validate(&near).is_err());
+    }
+
+    #[test]
+    fn a_token_validates_after_issue_and_is_case_sensitive() {
+        let portal = portal();
+        let token = portal.issue("guest").unwrap();
+        assert!(portal.validate(&token.secret).is_ok());
+        assert!(portal.validate(&token.secret.to_ascii_uppercase()).is_err());
+        assert!(portal.validate("").is_err());
+        assert!(
+            portal.validate(&format!(" {}", token.secret)).is_ok(),
+            "a pasted secret may carry whitespace"
+        );
     }
 
     #[test]

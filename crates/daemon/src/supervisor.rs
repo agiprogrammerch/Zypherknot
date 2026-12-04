@@ -117,6 +117,10 @@ impl Supervisor {
             eprintln!("zkd: cross-device cursor unavailable (no X cursor access)");
         }
 
+        // F8: outstanding power approvals (the second approval the schema asks
+        // for; minted on demand and consumed by a matching `PowerAction`).
+        let approvals = Arc::new(crate::services::power::Approvals::new());
+
         // F12: report whether a virtual monitor can be created (X11/RandR 1.5).
         // F23: web portal tokens (the HTTP server lands with M6).
         let portal = Arc::new(crate::services::portal::Portal::new(
@@ -145,45 +149,68 @@ impl Supervisor {
 
         // F14/F15: the audio backends must live for the daemon's lifetime —
         // they own the PipeWire modules, and dropping them unloads those
-        // modules (the Drop impls clean up). Keeping them in `run()`'s scope
-        // is what makes "created at startup, removed at shutdown" hold.
-        let mut vspk = crate::services::vspk::WirelessSpeaker::new();
-        match vspk.ensure_sink() {
-            Ok(true) => eprintln!(
-                "zkd: virtual speaker created ({})",
-                crate::services::vspk::SINK_NAME
-            ),
-            Ok(false) => eprintln!(
-                "zkd: virtual speaker already present ({})",
-                crate::services::vspk::SINK_NAME
-            ),
-            Err(e) => eprintln!("zkd: virtual speaker unavailable: {e}"),
+        // modules (the Drop impls clean up). One shared holder is what makes
+        // "created at startup, removed at shutdown" hold, and it is also what
+        // `SpeakerStart`/`MicStart` use: a device created inside a request
+        // handler died at the end of the match arm.
+        let audio = Arc::new(crate::services::audio::AudioDevices::new());
+        let audio_probe = audio.clone();
+        let audio_report = tokio::task::spawn_blocking(move || {
+            let mut report = Vec::new();
+            match audio_probe.ensure_speaker() {
+                Ok(true) => report.push(format!(
+                    "virtual speaker created ({})",
+                    crate::services::vspk::SINK_NAME
+                )),
+                Ok(false) => report.push(format!(
+                    "virtual speaker already present ({})",
+                    crate::services::vspk::SINK_NAME
+                )),
+                Err(e) => report.push(format!("virtual speaker unavailable: {e}")),
+            }
+            match audio_probe.ensure_mic() {
+                Ok(true) => report.push(format!(
+                    "virtual mic created ({})",
+                    crate::services::vmic::SOURCE_NAME
+                )),
+                Ok(false) => report.push(format!(
+                    "virtual mic already present ({})",
+                    crate::services::vmic::SOURCE_NAME
+                )),
+                Err(e) => report.push(format!("virtual mic unavailable: {e}")),
+            }
+            report
+        });
+        let _audio_guard = audio.clone();
+        let audio_report = audio_report.await.unwrap_or_default();
+        for line in audio_report {
+            eprintln!("zkd: {line}");
         }
-        let _speaker_guard = vspk;
-
-        // See the F15 note above: this binding outlives `run()`.
-        let mut vmic = crate::services::vmic::VirtualMic::new();
-        match vmic.ensure_source() {
-            Ok(true) => eprintln!(
-                "zkd: virtual mic created ({})",
-                crate::services::vmic::SOURCE_NAME
-            ),
-            Ok(false) => eprintln!(
-                "zkd: virtual mic already present ({})",
-                crate::services::vmic::SOURCE_NAME
-            ),
-            Err(e) => eprintln!("zkd: virtual mic unavailable: {e}"),
-        }
-        let _mic_guard = vmic;
 
         // F7: foreground-app watcher (X11/EWMH) driving smart context buttons.
+        // The poll is blocking X I/O, so it runs on the blocking pool with one
+        // display opened for the daemon's lifetime: doing it inline on the
+        // current-thread runtime stalled every other task twice a second.
         let foreground_task = tokio::spawn({
             let connections = connections.clone();
             async move {
                 let mut last = String::new();
+                let watcher = std::sync::Arc::new(
+                    tokio::task::spawn_blocking(crate::services::foreground::ForegroundWatcher::open)
+                        .await
+                        .unwrap_or_default(),
+                );
                 loop {
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    let Some(app) = crate::services::foreground::detect() else {
+                    let poll = watcher.clone();
+                    let app = match tokio::task::spawn_blocking(move || poll.poll()).await {
+                        Ok(app) => app,
+                        Err(join_error) => {
+                            eprintln!("zkd: foreground watcher task failed: {join_error}");
+                            continue;
+                        }
+                    };
+                    let Some(app) = app else {
                         continue; // no X display: nothing to report
                     };
                     if app.app_id.is_empty() || app.app_id == last {
@@ -193,7 +220,7 @@ impl Supervisor {
                     let envelope = zk_core::protocol::Envelope {
                         msg_id: 0,
                         kind: zk_core::protocol::Kind::Event as i32,
-                        sent_at_ms: clipboard::clipip_now_ms(),
+                        sent_at_ms: crate::services::clipboard::clipip_now_ms(),
                         payload: Some(zk_core::protocol::Payload::ForegroundApp(
                             zk_core::protocol::ForegroundApp {
                                 app_id: app.app_id,
@@ -215,26 +242,29 @@ impl Supervisor {
         {
             let loaded = automations
                 .lock()
-                .expect("automations mutex")
+                .unwrap_or_else(|e| e.into_inner())
                 .load_json(crate::services::automations::DEFAULT_RULES);
             eprintln!("zkd: automations loaded ({loaded} rules)");
         }
 
         // --- services -------------------------------------------------------
-        let announce_packet = announce::announce_packet(
-            &self.config.device_name,
-            &self.config.device_name,
+        // The announce packet is rebuilt per tick from the *current* LAN
+        // address: building it once at startup is what left mDNS advertising a
+        // stale IP after a DHCP renew or adapter switch.
+        let announce_config = announce::AnnounceConfig {
+            mdns_group: self.config.mdns,
+            instance: self.config.device_name.clone(),
+            host: self.config.device_name.clone(),
             port,
-            announced_caps.bits(),
-            zk_core::discovery::detect_session().as_str(),
-            crate::pairing_manager::lan_ip(),
-            self.config.data_port,
-        );
+            caps: announced_caps.bits(),
+            session: zk_core::discovery::detect_session().as_str().to_string(),
+            data_port: self.config.data_port,
+        };
         let mdns_announce = tokio::spawn({
-            let mdns = self.config.mdns;
+            let config = announce_config.clone();
             let interval = self.config.announce_interval;
             async move {
-                if let Err(e) = announce::run(mdns, announce_packet, interval).await {
+                if let Err(e) = announce::run(config, interval).await {
                     eprintln!("zkd: mdns announce stopped: {e}");
                 }
             }
@@ -249,6 +279,8 @@ impl Supervisor {
                 clipboard: clipboard.clone(),
                 transfers: transfers.clone(),
                 input: input.clone(),
+                approvals: approvals.clone(),
+                audio: audio.clone(),
             };
             async move {
                 if let Err(e) = listen::run(state).await {
@@ -261,12 +293,14 @@ impl Supervisor {
         let data_task = tokio::spawn({
             let identity = self.identity.clone();
             let transfers = transfers.clone();
+            let connections = connections.clone();
             let port = self.config.data_port;
             async move {
                 if let Err(e) = crate::services::datalistener::run(
                     crate::services::datalistener::DataListenerState {
                         identity,
                         transfers,
+                        connections,
                         port,
                     },
                 )
@@ -307,6 +341,8 @@ impl Supervisor {
                 transfers: transfers.clone(),
                 input: input.clone(),
                 portal: portal.clone(),
+                approvals: approvals.clone(),
+                audio: audio.clone(),
             };
             let socket = self.config.socket_path();
             async move {
@@ -327,6 +363,13 @@ impl Supervisor {
                     if expired > 0 {
                         eprintln!("zkd: expired {expired} stale pairing(s)");
                     }
+                    // Batched last-seen persistence: one small write per tick at
+                    // most, never inside the pairing lock a request needs.
+                    let mut pairing = pairing.lock().await;
+                    if pairing.flush_seen() {
+                        eprintln!("zkd: persisted device last-seen updates");
+                    }
+                    drop(pairing);
                     // F21: connection-change events drive the engine.
                     let connected = connections.len();
                     if connected != last_connected {
@@ -342,11 +385,16 @@ impl Supervisor {
                         };
                         let actions = automations
                             .lock()
-                            .expect("automations mutex")
+                            .unwrap_or_else(|e| e.into_inner())
                             .match_event(&event, crate::services::automations::COOLDOWN);
-                        for action in actions {
-                            eprintln!("zkd: automation fired: {action:?}");
-                        }
+                        run_automation_actions(
+                            actions,
+                            &clipboard,
+                            &connections,
+                            &audio,
+                            &approvals,
+                        )
+                        .await;
                         last_connected = connected;
                     }
                     let stale = transfers.expire_stale();
@@ -384,9 +432,109 @@ impl Supervisor {
         data_task.abort();
         actions_task.abort();
         watch_task.abort();
-        let _ = std::fs::remove_file(self.config.socket_path());
+        if let Err(e) = std::fs::remove_file(self.config.socket_path()) {
+        // A leftover socket is harmless (the next start removes it), but saying
+        // so is better than swallowing it silently.
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("zkd: could not remove the control socket: {e}");
+        }
+    }
         Ok(())
     }
+}
+
+/// Execute the actions a matched rule produced.
+///
+/// The engine stays pure and testable; this is the impure half. Before this,
+/// matched actions were only `eprintln!`'d, so the shipped default rules
+/// ("clipboard on connect", "lock at 5 %") did nothing at all.
+async fn run_automation_actions(
+    actions: Vec<crate::services::automations::Action>,
+    clipboard: &Arc<ClipboardService>,
+    connections: &Arc<Connections>,
+    audio: &Arc<crate::services::audio::AudioDevices>,
+    approvals: &Arc<crate::services::power::Approvals>,
+) {
+    use crate::services::automations::Action;
+    for action in actions {
+        match action {
+            Action::SendClipboard => {
+                // Share the host clipboard with every connected device.
+                let Some(entry) = clipboard.latest_revision() else {
+                    continue; // nothing copied yet
+                };
+                let payload = entry.payload.clone();
+                let wire = payload.to_wire(entry.revision);
+                let delivered = connections.send_all(zk_core::protocol::Envelope {
+                    msg_id: entry.revision as u64,
+                    kind: zk_core::protocol::Kind::Event as i32,
+                    sent_at_ms: crate::services::clipboard::clipip_now_ms(),
+                    payload: Some(zk_core::protocol::Payload::ClipPush(wire)),
+                });
+                eprintln!("zkd: automation sent clipboard rev {} to {delivered} device(s)", entry.revision);
+            }
+            Action::Power { what } => {
+                // A rule can still lock the session: it needs the same second
+                // approval as any other power action, minted for the local user.
+                let Some(action) = crate::services::power::PowerAction::from_wire(
+                    match what.as_str() {
+                        "off" => 0,
+                        "reboot" => 1,
+                        "sleep" => 2,
+                        "hibernate" => 3,
+                        "lock" => 4,
+                        "suspend-then-hibernate" => 5,
+                        _ => -1,
+                    },
+                ) else {
+                    eprintln!("zkd: automation: unknown power action '{what}'");
+                    continue;
+                };
+                let code = approvals.request(action);
+                eprintln!(
+                    "zkd: automation wants {} — approval code {code} (present it as the PowerAction token)",
+                    crate::services::power::describe(action)
+                );
+                crate::services::notifications::post_to_desktop(
+                    &crate::services::notifications::DesktopNotification {
+                        summary: "Zypherknot automation".into(),
+                        body: format!(
+                            "Approve {} with code {code}",
+                            crate::services::power::describe(action)
+                        ),
+                        actions: Vec::new(),
+                    },
+                )
+                .await
+                .ok();
+            }
+            Action::FindDevice { seconds } => {
+                let started = crate::services::finddevice::beep(
+                    std::time::Duration::from_secs(seconds.min(60) as u64),
+                );
+                eprintln!("zkd: automation beep for {seconds}s: {started}");
+            }
+            Action::Notify { title, body } => {
+                crate::services::notifications::post_to_desktop(
+                    &crate::services::notifications::DesktopNotification {
+                        summary: title,
+                        body,
+                        actions: Vec::new(),
+                    },
+                )
+                .await
+                .ok();
+            }
+            Action::OpenUrl { url } => {
+                if crate::services::browser::is_supported_url(&url) {
+                    crate::services::browser::open_on_desktop(&url);
+                } else {
+                    eprintln!("zkd: automation: refusing to open {url}");
+                }
+            }
+        }
+    }
+    let _ = audio;
 }
 
 /// Ctrl-C or SIGTERM (systemd stop) → return.

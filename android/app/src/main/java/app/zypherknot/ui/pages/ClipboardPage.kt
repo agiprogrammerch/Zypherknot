@@ -17,8 +17,8 @@ import app.zypherknot.ui.ZkTextField
 /**
  * Clipboard — "Clipboard history across your PC and phone".
  *
- * The phone can copy text now; the history itself only fills once a control
- * client is linked, so the page shows the send box and an honest empty state.
+ * The phone can type text now; sending it and the history itself arrive with
+ * the M1 control client, so the page shows the box and an honest empty state.
  */
 @Composable
 fun ClipboardPage(
@@ -45,6 +45,8 @@ fun ClipboardPage(
             )
             if (!link.connected) {
                 ZkMuted("Pair a host first — the send button wakes up then.")
+            } else {
+                ZkMuted("Sending arrives with M1: a linked host has no clipboard bridge yet.")
             }
         }
 

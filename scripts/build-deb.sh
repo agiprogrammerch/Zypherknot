@@ -102,6 +102,9 @@ install -Dm644 "$ROOT/packaging/ufw/zypherknot" \
                  "$STAGE/etc/ufw/applications.d/zypherknot"
 install -Dm644 "$ROOT/README.md"  "$STAGE/usr/share/doc/$PKG/README.md"
 install -Dm644 "$ROOT/LICENSE"    "$STAGE/usr/share/doc/$PKG/copyright"
+if [ -f "$ROOT/docs/CHANGELOG.md" ]; then
+    install -Dm644 "$ROOT/docs/CHANGELOG.md" "$STAGE/usr/share/doc/$PKG/changelog"
+fi
 
 if [ "$UI_AVAILABLE" = "1" ]; then
     DEPENDS_UI=", libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.6)"
@@ -115,6 +118,15 @@ else
     UI_DESC=""
 fi
 
+# The ufw profile is configuration a user may edit: dpkg should ask before
+# overwriting it on upgrade, never silently.
+cat > "$STAGE/DEBIAN/conffiles" <<EOF
+/etc/ufw/applications.d/zypherknot
+EOF
+
+# Installed-Size: measured from the staged tree (KiB), not guessed.
+INSTALLED_SIZE="$(du -k -s "$STAGE" | cut -f1)"
+
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION
@@ -123,7 +135,7 @@ Maintainer: Arush Shakya <$EMAIL>
 Homepage: https://github.com/zypherknot/zypherknot
 Section: net
 Priority: optional
-Installed-Size: 3072
+Installed-Size: ${INSTALLED_SIZE}
 Depends: libc6 (>= 2.35)$DEPENDS_UI
 Description: Local-first cross-device ecosystem (Linux host daemon)
  Zypherknot connects Android devices to this machine over the local
@@ -147,6 +159,14 @@ if [ "$1" = "configure" ]; then
   fi
   # GNOME Sessions also honour /etc/xdg/autostart on the next login.
   echo "  (XDG autostart entry installed for GNOME Sessions)"
+  # The launcher icon ships in hicolor: refresh its cache, or desktops keep
+  # showing the previous (or no) icon until something else rebuilds it.
+  for cache_tool in gtk4-update-icon-cache gtk-update-icon-cache update-icon-caches; do
+    if command -v "$cache_tool" >/dev/null 2>&1; then
+      "$cache_tool" -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+      break
+    fi
+  done
   # If the host runs ufw, phones cannot reach the control plane until the
   # profile is allowed. Say so once, with the one command that fixes it.
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; then

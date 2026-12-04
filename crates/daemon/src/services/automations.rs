@@ -187,6 +187,12 @@ pub struct Event {
     pub text: String,
 }
 
+/// Maximum cooldown entries kept (one per rule per peer).
+///
+/// The map had no eviction, so a stream of events for ever-changing peers grew
+/// it forever — one small allocation per event, never reclaimed.
+pub const MAX_COOLDOWNS: usize = 512;
+
 /// The rules engine.
 #[derive(Debug, Default)]
 pub struct Engine {
@@ -242,6 +248,17 @@ impl Engine {
                 }
             }
             self.cooldowns.insert(key, std::time::Instant::now());
+            if self.cooldowns.len() > MAX_COOLDOWNS {
+                // Bounded: drop the oldest entries (cheapest correct bound —
+                // losing a cooldown only means one extra firing).
+                let mut entries: Vec<(String, std::time::Instant)> =
+                    self.cooldowns.drain().collect();
+                entries.sort_by_key(|(_, at)| *at);
+                let drop_count = entries.len() - MAX_COOLDOWNS / 2;
+                for (key, _) in entries.into_iter().take(drop_count) {
+                    self.cooldowns.remove(&key);
+                }
+            }
             fired.extend(rule.then.clone());
         }
         fired
@@ -380,6 +397,31 @@ mod tests {
         assert!(
             engine.match_event(&event, Duration::from_secs(60)).is_empty(),
             "the second event inside the cooldown must be suppressed"
+        );
+    }
+
+    /// Cooldown bookkeeping must not grow without bound.
+    #[test]
+    fn cooldowns_are_bounded() {
+        let mut engine = Engine::new();
+        engine.load_json(RULES);
+        let event = Event {
+            trigger: Trigger::PeerOnline { peer: "*".into() },
+            peer: String::new(),
+            text: String::new(),
+        };
+        // Many distinct peers, each outside the cooldown of the others.
+        for i in 0..(MAX_COOLDOWNS * 4) {
+            let event = Event {
+                peer: format!("peer-{i}"),
+                ..event.clone()
+            };
+            engine.match_event(&event, Duration::ZERO);
+        }
+        assert!(
+            engine.cooldowns.len() <= MAX_COOLDOWNS,
+            "cooldowns are bounded at {MAX_COOLDOWNS}, got {}",
+            engine.cooldowns.len()
         );
     }
 

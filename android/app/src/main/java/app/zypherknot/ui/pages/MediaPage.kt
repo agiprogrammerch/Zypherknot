@@ -20,8 +20,10 @@ import app.zypherknot.ui.ZkSectionTitle
 /**
  * Media — "Control media playing on every device".
  *
- * The transport row is the same shape as the GNOME client's; until a host is
- * linked the controls stay disabled rather than pretending to work.
+ * The transport row is the same shape as the GNOME client's; the controls are
+ * enabled only when a host is linked, and what they say when tapped follows the
+ * same rule — a linked host still has no media bridge in this build, so the
+ * copy says that instead of claiming the transport worked.
  */
 @Composable
 fun MediaPage(link: HostLink, onTransport: (String) -> Unit) {
@@ -48,13 +50,19 @@ fun MediaPage(link: HostLink, onTransport: (String) -> Unit) {
                 }
             }
             ZkProgress(percent = 0)
-            ZkMuted("No host player reported yet.")
+            if (link.connected) {
+                ZkMuted("No host player reported — the media bridge lands with M4.")
+            } else {
+                ZkMuted("No host player reported yet.")
+            }
         }
 
         ZkCard(title = "Speaker Group") {
             ZkMuted("Send this phone's audio to the host, or the host's audio here.")
-            ZkInfoRow("Host speaker", if (link.connected) "available" else "not linked")
-            ZkInfoRow("Phone microphone", if (link.connected) "available" else "not linked")
+            // Claimed only when it is true: the speaker/microphone bridge is an
+            // M4 feature, and a linked host does not make it exist.
+            ZkInfoRow("Host speaker", "not in this build yet (M4)")
+            ZkInfoRow("Phone microphone", "not in this build yet (M4)")
         }
 
         ZkCard(title = "Players") {

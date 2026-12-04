@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.zypherknot.ui.HostLink
@@ -44,9 +45,13 @@ fun FilesPage(link: HostLink, onTile: (String) -> Unit) {
                         .padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // keyed by label: the list is data-derived, so identity must
+                    // not come from the position in the loop.
                     for ((glyph, label) in tiles) {
-                        ZkTile(glyph = glyph, label = label, enabled = link.connected) {
-                            onTile(label)
+                        key(label) {
+                            ZkTile(glyph = glyph, label = label, enabled = link.connected) {
+                                onTile(label)
+                            }
                         }
                     }
                 }

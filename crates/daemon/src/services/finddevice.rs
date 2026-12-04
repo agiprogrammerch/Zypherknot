@@ -11,33 +11,77 @@ use std::time::Duration;
 /// Hard cap on the beep (a runaway request must not loop forever).
 pub const MAX_BEEP: Duration = Duration::from_secs(60);
 
+/// Concurrent beeps allowed.
+///
+/// Each beep synthesises its own WAV in RAM (~350 KB per second of tone) and
+/// spawns a thread, and the calls were unbounded: a peer that retried
+/// find-my-device could push the daemon's RSS up by megabytes per request.
+pub const MAX_CONCURRENT_BEEPS: usize = 2;
+
 /// Beep on the host for `duration` (best effort, non-blocking spawn).
-pub fn beep(duration: Duration) {
+///
+/// Bounded: at most [`MAX_CONCURRENT_BEEPS`] beeps may run at once, and further
+/// requests are refused with a log line rather than queued.
+pub fn beep(duration: Duration) -> bool {
+    if !take_beep_slot() {
+        eprintln!(
+            "zkd: find-my-device: {MAX_CONCURRENT_BEEPS} beeps already playing; ignoring the request"
+        );
+        return false;
+    }
     let duration = duration.min(MAX_BEEP);
     let seconds = duration.as_secs_f32();
     std::thread::spawn(move || {
-        let wav = tone_wav(seconds);
-        for player in ["pw-play", "paplay", "aplay"] {
-            if which(player) {
-                let _ = Command::new(player)
-                    .arg("-")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .and_then(|mut child| {
-                        use std::io::Write;
-                        if let Some(stdin) = child.stdin.as_mut() {
-                            let _ = stdin.write_all(&wav);
-                        }
-                        drop(child.stdin.take());
-                        child.wait()
-                    });
-                return;
-            }
-        }
-        eprintln!("zkd: find-my-device: no audio player found (pw-play/paplay/aplay)");
+        beep_now(seconds);
+        release_beep_slot();
     });
+    true
+}
+
+/// Slot bookkeeping for [`MAX_CONCURRENT_BEEPS`].
+fn take_beep_slot() -> bool {
+    ACTIVE_BEEPS
+        .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |live| {
+            (live < MAX_CONCURRENT_BEEPS).then_some(live + 1)
+        })
+        .is_ok()
+}
+
+fn release_beep_slot() {
+    ACTIVE_BEEPS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How many beeps are playing right now (diagnostics/tests).
+pub fn active_beeps() -> usize {
+    ACTIVE_BEEPS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Live beep count, bounded by [`MAX_CONCURRENT_BEEPS`].
+static ACTIVE_BEEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The blocking part: synthesise the tone and hand it to whichever player exists.
+fn beep_now(seconds: f32) {
+    let wav = tone_wav(seconds);
+    for player in ["pw-play", "paplay", "aplay"] {
+        if which(player) {
+            let _ = Command::new(player)
+                .arg("-")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .and_then(|mut child| {
+                    use std::io::Write;
+                    if let Some(stdin) = child.stdin.as_mut() {
+                        let _ = stdin.write_all(&wav);
+                    }
+                    drop(child.stdin.take());
+                    child.wait()
+                });
+            return;
+        }
+    }
+    eprintln!("zkd: find-my-device: no audio player found (pw-play/paplay/aplay)");
 }
 
 /// Is this binary on PATH?
@@ -110,5 +154,29 @@ mod tests {
         // tone_wav clamps to >= 0.1 s so players never get an empty file.
         let wav = tone_wav(0.0);
         assert_eq!(wav.len(), 44 + 8_820);
+    }
+
+    /// Concurrent beeps are capped (each one is a thread + a WAV in RAM).
+    #[test]
+    fn concurrent_beeps_are_bounded() {
+        // Nothing is playing at the start of this test.
+        assert!(active_beeps() <= MAX_CONCURRENT_BEEPS);
+        let mut accepted = 0;
+        for _ in 0..(MAX_CONCURRENT_BEEPS * 2) {
+            if beep(Duration::from_secs(0)) {
+                accepted += 1;
+            }
+        }
+        assert!(
+            accepted <= MAX_CONCURRENT_BEEPS,
+            "at most {MAX_CONCURRENT_BEEPS} concurrent beeps, got {accepted}"
+        );
+        assert_eq!(active_beeps(), accepted, "the count tracks the slots");
+        // Release whatever the threads have not finished yet.
+        while active_beeps() > 0 {
+            release_beep_slot();
+        }
+        assert!(beep(Duration::from_secs(0)), "the pool is usable again");
+        release_beep_slot();
     }
 }

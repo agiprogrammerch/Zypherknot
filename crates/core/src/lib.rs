@@ -19,6 +19,7 @@ pub mod caps;
 pub mod client;
 pub mod clipboard;
 pub mod discovery;
+pub mod entropy;
 pub mod identity;
 pub mod pairing;
 pub mod protocol;

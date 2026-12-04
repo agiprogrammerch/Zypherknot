@@ -41,12 +41,19 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-/// Daemon socket path (`$XDG_STATE_HOME/zypherknot/zypherknot.sock`),
-/// overridable with `ZYPCHERKNOT_SOCKET` for tests.
+/// Daemon socket path (`$XDG_STATE_HOME/zypherknot/zypherknot.sock`).
+///
+/// Overridable with `ZYPHERKNOT_SOCKET` (preferred) or the historical
+/// misspelling `ZYPCHERKNOT_SOCKET`, which stays accepted for compatibility.
 pub fn socket_path() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("ZYPCHERKNOT_SOCKET") {
-        if !explicit.is_empty() {
-            return PathBuf::from(explicit);
+    // The correctly spelled variable wins; the historical misspelling is
+    // still honoured as a fallback so existing wrappers and tests keep
+    // working. See AGENTS.md: the typo is compatibility, never new API.
+    for name in ["ZYPHERKNOT_SOCKET", "ZYPCHERKNOT_SOCKET"] {
+        if let Some(explicit) = std::env::var_os(name) {
+            if !explicit.is_empty() {
+                return PathBuf::from(explicit);
+            }
         }
     }
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -155,6 +162,26 @@ mod tests {
 
         let response = call(&serde_json::json!({"cmd": "status"})).unwrap();
         assert_eq!(response["echo"], "status");
+
+        std::env::remove_var("ZYPCHERKNOT_SOCKET");
+    }
+
+    #[test]
+    fn the_correctly_spelled_variable_wins_over_the_typo() {
+        // Regression: the socket override used to be spelled with a stray "C",
+        // so `ZYPHERKNOT_SOCKET` was silently ignored. Both are honoured, the
+        // correct spelling takes precedence.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("zypherknot.sock");
+        let legacy = dir.path().join("legacy.sock");
+        std::env::set_var("ZYPHERKNOT_SOCKET", &socket);
+        std::env::set_var("ZYPCHERKNOT_SOCKET", &legacy);
+        assert_eq!(socket_path(), socket, "the correct name must win");
+
+        // With only the legacy name set, it still resolves.
+        std::env::remove_var("ZYPHERKNOT_SOCKET");
+        assert_eq!(socket_path(), legacy, "the legacy name stays accepted");
 
         std::env::remove_var("ZYPCHERKNOT_SOCKET");
     }

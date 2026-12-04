@@ -11,13 +11,23 @@ package app.zypherknot.core
  *
  * Protobuf rules used (and nothing else):
  *  - a tag is `(field << 3) | wire_type`, written as a varint;
- *  - wire type 0 = varint, 2 = length-delimited (strings, nested messages);
- *  - varints are unsigned, 7 bits per byte, least-significant group first.
+ *  - wire type 0 = varint, 1 = fixed64, 2 = length-delimited (strings, nested
+ *    messages), 5 = fixed32;
+ *  - varints are unsigned, 7 bits per byte, least-significant group first, and
+ *    at most 10 bytes long.
+ *
+ * **Every decoder here is total**: a hostile or truncated buffer produces a
+ * [WireFormatException] that [parseReply] turns into an [Incoming.Error] whose
+ * code is [Wire.MALFORMED_CODE], never a crash. The one thing a decoder must
+ * never do is allocate from an attacker-controlled length before checking it
+ * against the bytes that are actually there (see [Reader.readBytes]).
  */
 
 /** Wire types we emit or skip. */
 private const val WIRE_VARINT = 0L
 private const val WIRE_LENGTH = 2L
+private const val WIRE_FIXED64 = 1L
+private const val WIRE_FIXED32 = 5L
 
 /** Control-plane message kinds (`enum Kind` in the proto). */
 object Kind {
@@ -31,15 +41,47 @@ object EnvelopeField {
     const val MSG_ID = 1
     const val KIND = 2
     const val SENT_AT_MS = 3
+    const val HELLO = 10
     const val PAIR_REQUEST = 11
     const val PAIR_CHALLENGE = 12
+    const val PAIR_APPROVE = 13
+    const val PAIR_REJECT = 14
     const val PAIR_RESULT = 15
+    const val CAPS_EXCHANGE = 16
     const val ERROR = 17
     const val PING = 18
     const val PONG = 19
 }
 
-/** Result of reading one frame from the socket. */
+/**
+ * Result of reading one frame from the socket.
+ *
+ * [Closed] is the only clean end-of-stream outcome: a peer that dies in the
+ * middle of a frame is a protocol error, not a shutdown, and must not be
+ * mistaken for one.
+ */
+sealed interface FrameRead {
+    /** One decoded frame payload. */
+    data class Frame(val payload: ByteArray) : FrameRead {
+        override fun equals(other: Any?): Boolean =
+            other is Frame && payload.contentEquals(other.payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+    }
+
+    /** The peer closed the stream cleanly, before a partial frame. */
+    data object Closed : FrameRead
+
+    /** The peer sent something that cannot be a frame (or stopped mid-frame). */
+    data class Malformed(val reason: String) : FrameRead
+}
+
+/**
+ * What the phone understood of one reply frame.
+ *
+ * Every variant is a normal outcome, including the malformed ones: the
+ * connection loop switches on these and never catches an exception.
+ */
 sealed interface Incoming {
     /** The host accepted us: pairing is done and the SAS is agreed. */
     data class Paired(val sas: String, val peerName: String) : Incoming
@@ -47,26 +89,70 @@ sealed interface Incoming {
     /** The host wants a human to approve this device (approval on the PC). */
     data class Challenge(val hostName: String, val hostFingerprint: String) : Incoming
 
-    /** The host answered with a protocol error. */
-    data class Error(val code: Int, val message: String) : Incoming
+    /**
+     * The host (or our own decoder) refused the attempt.
+     *
+     * [code] is the proto's uint32, kept unsigned; [Wire.MALFORMED_CODE] means
+     * "the bytes were not decodable" and is out of range by construction.
+     */
+    data class Error(val code: Long, val message: String) : Incoming
+
+    /** A keepalive reply, carrying the nonce of the Ping it answers. */
+    data class Pong(val nonce: Long) : Incoming
 
     /** Anything else on the wire before pairing finished. */
-    data class Other(val raw: ByteArray) : Incoming
+    data class Other(val raw: ByteArray) : Incoming {
+        override fun equals(other: Any?): Boolean = other is Other && raw.contentEquals(other.raw)
+
+        override fun hashCode(): Int = raw.contentHashCode()
+    }
+}
+
+/**
+ * A malformed protobuf buffer.
+ *
+ * Deliberately an [Exception] (never an [Error]): the Rust peer is the other
+ * end of a socket, so its bytes are untrusted input, and the connection loop
+ * catches exceptions to fail the link cleanly.
+ */
+class WireFormatException(message: String) : Exception(message)
+
+/** Wire errors that never reach the user as a raw exception string. */
+object WireCodes {
+    /**
+     * Synthetic code for "the bytes on the wire were not decodable". The proto
+     * only defines uint32 codes, so this is out of range by construction —
+     * it can never collide with a code the host sent.
+     */
+    const val MALFORMED_CODE = -1L
 }
 
 object Wire {
     /** Length prefix: a 4-byte big-endian frame size. */
     const val PREFIX_BYTES: Int = 4
 
-    /** Hard frame ceiling, mirroring `MAX_FRAME_BYTES` in the Rust core. */
+    /**
+     * Hard frame ceiling, mirroring `MAX_FRAME_BYTES` in
+     * `crates/core/src/protocol.rs` (4 MiB).
+     *
+     * Note the header comment in `proto/control.proto` still advertises a
+     * 1 MiB cap; the implementation in both peers is the value above, so the
+     * Rust constant — not the stale proto comment — is the contract.
+     */
     const val MAX_FRAME_BYTES: Int = 4 * 1024 * 1024
+
+    /** Synthetic [Incoming.Error] code for an undecodable frame. */
+    const val MALFORMED_CODE: Long = WireCodes.MALFORMED_CODE
+
+    /** Largest varint a protobuf `uint64` may occupy (10 groups of 7 bits). */
+    const val MAX_VARINT_BYTES: Int = 10
 
     // --- encoding ------------------------------------------------------------
 
     /** Varint-encode an unsigned value. */
     fun varint(value: Long): ByteArray {
         var remaining = value
-        val out = java.io.ByteArrayOutputStream(10)
+        val out = java.io.ByteArrayOutputStream(MAX_VARINT_BYTES)
         while (remaining and 0x7FL.inv() != 0L) {
             out.write(((remaining and 0x7FL) or 0x80L).toInt())
             remaining = remaining ushr 7
@@ -148,7 +234,14 @@ object Wire {
 
     // --- decoding ------------------------------------------------------------
 
-    /** A cursor over one protobuf message. */
+    /**
+     * A cursor over one protobuf message.
+     *
+     * Nothing here allocates from an unchecked length and nothing here runs off
+     * the end of [bytes]: every read validates its bounds first and throws
+     * [WireFormatException] when the buffer lies. Callers decode through
+     * [parseReply], which maps that to a normal protocol error.
+     */
     class Reader(private val bytes: ByteArray) {
         var position: Int = 0
             private set
@@ -156,10 +249,23 @@ object Wire {
         /** True while there are unread fields. */
         fun hasNext(): Boolean = position < bytes.size
 
+        /** Bytes still unread (what a length prefix is allowed to consume). */
+        fun remaining(): Int = bytes.size - position
+
         /** Next field number and wire type. */
         fun readTag(): Pair<Int, Long> {
             val value = readVarint()
-            return ((value ushr 3).toInt()) to (value and 0x7L)
+            val wireType = value and 0x7L
+            if (wireType != WIRE_VARINT && wireType != WIRE_FIXED64 &&
+                wireType != WIRE_LENGTH && wireType != WIRE_FIXED32
+            ) {
+                // Wire types 3/4 (groups) are not in this protocol; a peer that
+                // sends one is not speaking it.
+                throw WireFormatException("unsupported wire type $wireType")
+            }
+            val field = (value ushr 3).toInt()
+            if (field <= 0) throw WireFormatException("field number $field is not valid")
+            return field to wireType
         }
 
         /** Read a varint at the cursor. */
@@ -167,6 +273,14 @@ object Wire {
             var result = 0L
             var shift = 0
             while (true) {
+                if (position >= bytes.size) {
+                    throw WireFormatException("varint truncated at byte $position")
+                }
+                if (shift >= 64) {
+                    // More than ten continuation bytes: masking the shift would
+                    // silently decode a different number than the sender wrote.
+                    throw WireFormatException("varint longer than $MAX_VARINT_BYTES bytes")
+                }
                 val byte = bytes[position++].toLong() and 0xFF
                 result = result or ((byte and 0x7F) shl shift)
                 if (byte and 0x80L == 0L) break
@@ -177,7 +291,22 @@ object Wire {
 
         /** Read a length-prefixed blob (string or nested message). */
         fun readBytes(): ByteArray {
-            val length = readVarint().toInt()
+            val announced = readVarint()
+            // The length is untrusted: validate it against what is actually in
+            // the buffer BEFORE touching copyOfRange (which would allocate
+            // `to - from` bytes up front — a hostile 0x7FFFFFFF is a 2 GiB
+            // allocation and an OutOfMemoryError, i.e. an Error the connection
+            // loop cannot catch).
+            if (announced < 0L || announced > Int.MAX_VALUE.toLong()) {
+                throw WireFormatException("blob length $announced is out of range")
+            }
+            val length = announced.toInt()
+            if (length > remaining()) {
+                throw WireFormatException(
+                    "blob of $length bytes at offset $position exceeds the ${bytes.size}-byte message",
+                )
+            }
+            if (length == 0) return EMPTY
             val slice = bytes.copyOfRange(position, position + length)
             position += length
             return slice
@@ -186,55 +315,86 @@ object Wire {
         /** Read a length-prefixed UTF-8 string. */
         fun readString(): String = String(readBytes(), Charsets.UTF_8)
 
-        /** Skip a field of `wireType` (groups and fixed widths are unknown here). */
+        /** Skip a field of `wireType` (fixed widths and unknown lengths). */
         fun skip(wireType: Long) {
             when (wireType) {
                 WIRE_VARINT -> readVarint()
                 WIRE_LENGTH -> readBytes()
-                1L -> position += 8
-                5L -> position += 4
-                else -> error("unsupported wire type $wireType")
+                WIRE_FIXED64 -> advance(8)
+                WIRE_FIXED32 -> advance(4)
+                else -> throw WireFormatException("unsupported wire type $wireType")
             }
         }
+
+        /** Advance the cursor by `count` bytes, bounds-checked. */
+        private fun advance(count: Int) {
+            if (count > remaining()) {
+                throw WireFormatException("fixed field of $count bytes runs past the message end")
+            }
+            position += count
+        }
     }
+
+    private val EMPTY = ByteArray(0)
 
     /**
      * Read one control frame's worth of bytes off a socket.
      *
-     * Returns the payload, or `null` when the stream ended. Rejects an
-     * oversized frame before allocating for it (the same ceiling the Rust
-     * core enforces).
+     * The announced size is checked against [MAX_FRAME_BYTES] *before* any
+     * buffer is allocated, so a peer cannot make this function reserve more
+     * than the ceiling (the same one the Rust core enforces).
      */
-    fun readFrame(input: java.io.InputStream): ByteArray? {
+    fun readFrame(input: java.io.InputStream): FrameRead {
         val prefix = ByteArray(PREFIX_BYTES)
-        var read = 0
-        while (read < PREFIX_BYTES) {
-            val n = input.read(prefix, read, PREFIX_BYTES - read)
-            if (n < 0) return null
-            read += n
+        var read = readFully(input, prefix)
+        if (read == 0) return FrameRead.Closed
+        if (read < PREFIX_BYTES) {
+            return FrameRead.Malformed("host closed after $read of $PREFIX_BYTES length bytes")
         }
         val size = java.nio.ByteBuffer.wrap(prefix).int
-        require(size in 1..MAX_FRAME_BYTES) { "host announced an impossible frame: $size" }
+        if (size <= 0) {
+            return FrameRead.Malformed("host announced a frame of $size bytes")
+        }
+        if (size > MAX_FRAME_BYTES) {
+            return FrameRead.Malformed(
+                "host announced ${size}x bytes, over the $MAX_FRAME_BYTES ceiling",
+            )
+        }
         val payload = ByteArray(size)
+        var filled = readFully(input, payload)
+        if (filled < size) {
+            return FrameRead.Malformed("host closed after $filled of $size payload bytes")
+        }
+        return FrameRead.Frame(payload)
+    }
+
+    /** Read into [buffer] until it is full or the stream ends; returns the count. */
+    private fun readFully(input: java.io.InputStream, buffer: ByteArray): Int {
         var filled = 0
-        while (filled < size) {
-            val n = input.read(payload, filled, size - filled)
-            if (n < 0) return null
+        while (filled < buffer.size) {
+            val n = input.read(buffer, filled, buffer.size - filled)
+            if (n < 0) break
             filled += n
         }
-        return payload
+        return filled
     }
 
     /**
      * Interpret a reply envelope: what pairing means to the phone.
      *
-     * Unknown payloads are returned as [Incoming.Other] so the caller can
-     * keep reading instead of crashing on a message it does not know.
+     * Total by construction: unknown payloads come back as [Incoming.Other]
+     * and undecodable ones as [Incoming.Error] with [MALFORMED_CODE], so the
+     * connection loop never has to guard against a decoder that throws.
      */
-    fun parseReply(payload: ByteArray): Incoming = when (val field = replyField(payload)) {
-        is Incoming -> field
-        else -> Incoming.Other(payload)
-    }
+    fun parseReply(payload: ByteArray): Incoming =
+        try {
+            replyField(payload) ?: Incoming.Other(payload)
+        } catch (e: WireFormatException) {
+            Incoming.Error(
+                code = MALFORMED_CODE,
+                message = "host sent an undecodable frame (${e.message})",
+            )
+        }
 
     /** Find the pairing-relevant payload field inside an envelope. */
     private fun replyField(payload: ByteArray): Incoming? {
@@ -290,12 +450,15 @@ object Wire {
                 EnvelopeField.ERROR -> {
                     val body = reader.readBytes()
                     val inner = Reader(body)
-                    var code = 0
+                    var code = 0L
                     var message = ""
                     while (inner.hasNext()) {
                         val (f, w) = inner.readTag()
                         when (f) {
-                            1 -> code = inner.readVarint().toInt()
+                            // ErrorInfo.code is a uint32: keep the full unsigned
+                            // magnitude rather than truncating it into a
+                            // negative Int the host never sent.
+                            1 -> code = uint32(inner.readVarint())
                             2 -> message = inner.readString()
                             else -> inner.skip(w)
                         }
@@ -303,11 +466,34 @@ object Wire {
                     return Incoming.Error(code = code, message = message)
                 }
 
+                EnvelopeField.PONG -> {
+                    // Pong.nonce correlates a keepalive reply with the Ping we
+                    // sent; without this every frame looked like liveness.
+                    val body = reader.readBytes()
+                    val inner = Reader(body)
+                    var nonce = 0L
+                    while (inner.hasNext()) {
+                        val (f, w) = inner.readTag()
+                        when (f) {
+                            1 -> nonce = inner.readVarint()
+                            else -> inner.skip(w)
+                        }
+                    }
+                    return Incoming.Pong(nonce)
+                }
+
                 else -> reader.skip(wireType)
             }
         }
         return null
     }
+
+    /**
+     * Narrow an unsigned 64-bit varint to the uint32 the proto declares for
+     * `ErrorInfo.code`, keeping values above `Int.MAX_VALUE` positive instead
+     * of letting `Int` cast them negative.
+     */
+    fun uint32(value: Long): Long = value and 0xFFFFFFFFL
 
     /** Current wall clock in epoch millis. */
     fun nowMs(): Long = System.currentTimeMillis()
@@ -329,12 +515,38 @@ fun ByteArray.sha256Hex(): String =
     java.security.MessageDigest.getInstance("SHA-256").digest(this).toHexLower()
 
 /**
+ * Normalise a fingerprint for comparison: drop the grouping characters a
+ * person (or a QR) may insert and lower-case it.
+ *
+ * A fingerprint is 64 hex characters; the separators people add by hand
+ * (`:`, `-`, whitespace) carry no information.
+ */
+fun normaliseFingerprint(value: String): String =
+    value.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.lowercase()
+
+/**
+ * True for a well-formed hex SHA-256 fingerprint.
+ *
+ * A pin that is not one cannot authorise anything, so the pairing link parser
+ * and the TLS pin decision both refuse instead of comparing nonsense.
+ */
+fun isFingerprintShape(value: String): Boolean {
+    val clean = normaliseFingerprint(value)
+    return clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }
+}
+
+/**
  * Does a certificate's fingerprint authorise the host we dialled?
  *
  * The QR carries the host's identity fingerprint over the out-of-band
  * channel; that — not a trust anchor — is what authenticates a LAN peer, so
- * the comparison is the whole security decision. Case and stray whitespace
- * are normalised so a hand-typed link still matches.
+ * the comparison is the whole security decision. Case, surrounding whitespace
+ * and hand-typed grouping characters are normalised so a hand-typed link
+ * still matches, while anything that is not hex never can.
  */
-fun pinMatches(presented: String, expected: String): Boolean =
-    presented.trim().lowercase() == expected.trim().lowercase()
+fun pinMatches(presented: String, expected: String): Boolean {
+    val a = normaliseFingerprint(presented)
+    val b = normaliseFingerprint(expected)
+    if (a.isEmpty() || b.isEmpty()) return false
+    return a == b
+}

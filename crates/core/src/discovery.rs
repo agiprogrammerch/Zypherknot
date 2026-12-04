@@ -157,15 +157,23 @@ impl std::fmt::Display for MdnsError {
 impl std::error::Error for MdnsError {}
 
 /// Encode a domain name into label form (no compression) at `out`.
-fn encode_name(name: &str, out: &mut Vec<u8>) {
+///
+/// Returns an error when a label exceeds the 255-byte DNS limit: silently
+/// wrapping `label.len() as u8` would emit a corrupt name that no resolver can
+/// read back (and would advertise an address nobody can connect to).
+fn encode_name(name: &str, out: &mut Vec<u8>) -> Result<(), MdnsError> {
     for label in name.trim_end_matches('.').split('.') {
         if label.is_empty() {
             continue;
+        }
+        if label.len() > 255 {
+            return Err(MdnsError::BadName);
         }
         out.push(label.len() as u8);
         out.extend_from_slice(label.as_bytes());
     }
     out.push(0);
+    Ok(())
 }
 
 /// Decode a name starting at `pos`, following compression pointers.
@@ -221,7 +229,7 @@ fn decode_name(packet: &[u8], pos: usize) -> Result<(String, usize), MdnsError> 
 }
 
 /// Build a PTR query for our service type (broadcast by the daemon in M0.7).
-pub fn build_ptr_query() -> Vec<u8> {
+pub fn build_ptr_query() -> Result<Vec<u8>, MdnsError> {
     let mut msg = Vec::with_capacity(64);
     msg.extend_from_slice(&[0, 0]); // id = 0 (mDNS)
     msg.extend_from_slice(&[0, 0]); // flags = query
@@ -229,10 +237,10 @@ pub fn build_ptr_query() -> Vec<u8> {
     msg.extend_from_slice(&0u16.to_be_bytes()); // ancount
     msg.extend_from_slice(&0u16.to_be_bytes()); // nscount
     msg.extend_from_slice(&0u16.to_be_bytes()); // arcount
-    encode_name(SERVICE_TYPE, &mut msg);
+    encode_name(SERVICE_TYPE, &mut msg)?;
     msg.extend_from_slice(&12u16.to_be_bytes()); // PTR
     msg.extend_from_slice(&0x8001u16.to_be_bytes()); // IN + QU
-    msg
+    Ok(msg)
 }
 
 /// Announce with explicit TXT pairs (PTR + SRV + TXT, optionally A).
@@ -242,7 +250,7 @@ pub fn build_announce_with_txt(
     port: u16,
     txt_pairs: &[(String, String)],
     addr: Option<[u8; 4]>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, MdnsError> {
     // Same wire shape as `build_announce`, but with a real TXT payload.
     let instance_fqdn = format!("{instance}.{SERVICE_TYPE}");
     let host_fqdn = format!("{host}.");
@@ -256,22 +264,22 @@ pub fn build_announce_with_txt(
     msg.extend_from_slice(&[0, 0]);
     msg.extend_from_slice(&[0, 0]);
 
-    push_record_header(&mut msg, SERVICE_TYPE, 12, 120);
+    push_record_header(&mut msg, SERVICE_TYPE, 12, 120)?;
     let rdata_len_pos = msg.len();
     msg.extend_from_slice(&[0, 0]);
-    encode_name(&instance_fqdn, &mut msg);
+    encode_name(&instance_fqdn, &mut msg)?;
     patch_rdata_len(&mut msg, rdata_len_pos);
 
-    push_record_header(&mut msg, &instance_fqdn, 33, 120);
+    push_record_header(&mut msg, &instance_fqdn, 33, 120)?;
     let rdata_len_pos = msg.len();
     msg.extend_from_slice(&[0, 0]);
     msg.extend_from_slice(&[0, 0]);
     msg.extend_from_slice(&[0, 0]);
     msg.extend_from_slice(&port.to_be_bytes());
-    encode_name(&host_fqdn, &mut msg);
+    encode_name(&host_fqdn, &mut msg)?;
     patch_rdata_len(&mut msg, rdata_len_pos);
 
-    push_record_header(&mut msg, &instance_fqdn, 16, 120);
+    push_record_header(&mut msg, &instance_fqdn, 16, 120)?;
     let rdata_len_pos = msg.len();
     msg.extend_from_slice(&[0, 0]);
     let mut rdata: Vec<u8> = Vec::new();
@@ -287,18 +295,24 @@ pub fn build_announce_with_txt(
     patch_rdata_len(&mut msg, rdata_len_pos);
 
     if let Some(addr) = addr {
-        push_record_header(&mut msg, &host_fqdn, 1, 120);
+        push_record_header(&mut msg, &host_fqdn, 1, 120)?;
         msg.extend_from_slice(&4u16.to_be_bytes());
         msg.extend_from_slice(&addr);
     }
-    msg
+    Ok(msg)
 }
 
-fn push_record_header(msg: &mut Vec<u8>, name: &str, rtype: u16, ttl: u32) {
-    encode_name(name, msg);
+fn push_record_header(
+    msg: &mut Vec<u8>,
+    name: &str,
+    rtype: u16,
+    ttl: u32,
+) -> Result<(), MdnsError> {
+    encode_name(name, msg)?;
     msg.extend_from_slice(&rtype.to_be_bytes());
     msg.extend_from_slice(&0x8001u16.to_be_bytes()); // IN + cache flush
     msg.extend_from_slice(&ttl.to_be_bytes());
+    Ok(())
 }
 
 fn patch_rdata_len(msg: &mut [u8], placeholder_pos: usize) {
@@ -608,7 +622,7 @@ mod tests {
 
     #[test]
     fn query_roundtrips() {
-        let query = build_ptr_query();
+        let query = build_ptr_query().expect("query builds");
         // Parses cleanly and carries no answers (it is a question).
         let records = parse_message(&query).expect("query parses");
         assert!(records.is_empty(), "query has no answer records");
@@ -634,7 +648,8 @@ mod tests {
             47891,
             &txt_pairs,
             Some([192, 168, 1, 42]),
-        );
+        )
+        .expect("announce builds");
 
         let records = parse_message(&packet).expect("announce parses");
         let peer = PeerInfo::from_records("desktop-a1._zypherknot._tcp.local", &records)
@@ -654,7 +669,8 @@ mod tests {
 
     #[test]
     fn srv_without_txt_still_yields_peer_with_defaults() {
-        let packet = build_announce_with_txt("solo", "solo.local", 5000, &[], None);
+        let packet =
+            build_announce_with_txt("solo", "solo.local", 5000, &[], None).expect("builds");
         let records = parse_message(&packet).unwrap();
         let peer = PeerInfo::from_records("solo._zypherknot._tcp.local", &records).unwrap();
         assert_eq!(peer.port, 5000);
@@ -668,7 +684,8 @@ mod tests {
             (txt::CAPS.to_string(), "7".to_string()),
             (txt::DATA_PORT.to_string(), "47892".to_string()),
         ];
-        let packet = build_announce_with_txt("host-a", "host-a.local", 47891, &pairs, None);
+        let packet = build_announce_with_txt("host-a", "host-a.local", 47891, &pairs, None)
+            .expect("builds");
         let records = parse_message(&packet).expect("parses");
         let peer = PeerInfo::from_records("host-a._zypherknot._tcp.local", &records).unwrap();
         assert_eq!(peer.data_port, Some(47892));
@@ -769,6 +786,17 @@ mod tests {
     }
 
     #[test]
+    fn an_overlong_label_is_an_error_not_a_wrapped_length() {
+        // `label.len() as u8` used to wrap silently: a 300-byte label became a
+        // 44-byte one, so the packet advertised a name no resolver can read.
+        let long = "x".repeat(300);
+        let err = build_announce_with_txt(&long, "host.local", 47891, &[], None)
+            .expect_err("an over-long label must not be encoded");
+        assert_eq!(err, MdnsError::BadName);
+        assert!(build_ptr_query().is_ok());
+    }
+
+    #[test]
     fn txt_entries_over_255_are_dropped_not_split() {
         let long = "x".repeat(300);
         let packet = build_announce_with_txt(
@@ -777,7 +805,8 @@ mod tests {
             1,
             &[(txt::NAME.to_string(), long)],
             None,
-        );
+        )
+        .expect("builds");
         let records = parse_message(&packet).unwrap();
         let peer = PeerInfo::from_records("big._zypherknot._tcp.local", &records);
         // SRV exists, the oversized TXT entry is skipped, no crash, no huge alloc.

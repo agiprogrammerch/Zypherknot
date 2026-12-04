@@ -90,7 +90,7 @@ impl X11Clipboard {
     pub fn take_watch(&mut self) -> Option<Receiver<ClipPayload>> {
         self.watch_rx
             .lock()
-            .expect("clipboard watch mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .take()
     }
 
@@ -211,6 +211,16 @@ impl ClipboardService {
         self.backend.set(payload)
     }
 
+    /// The newest history entry, if any (for the automation engine's
+    /// "send clipboard" action, which must not invent a payload).
+    pub fn latest_revision(&self) -> Option<ClipEntry> {
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last()
+            .cloned()
+    }
+
     /// Record a host-originated payload, assigning the next revision.
     pub fn record_local(&self, payload: &ClipPayload) -> ClipEntry {
         let now = clipip_now_ms();
@@ -239,7 +249,7 @@ impl ClipboardService {
     pub fn history_wire(&self, max: usize) -> zk_core::protocol::ClipHistory {
         self.history
             .lock()
-            .expect("clipboard history mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .to_wire(max)
     }
 
@@ -249,12 +259,12 @@ impl ClipboardService {
     }
 }
 
-/// Unix epoch milliseconds (local copy; no clock crate in the budget).
+/// Unix epoch milliseconds.
+///
+/// A thin alias of `zk_core::protocol::now_ms`: the third copy of "now in ms"
+/// in the tree has been collapsed into the one implementation in core.
 pub fn clipip_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    zk_core::protocol::now_ms()
 }
 
 // ---------------------------------------------------------------------------
@@ -552,7 +562,15 @@ unsafe fn read_selection(
         return None;
     }
 
-    let total = (nitems as usize) * unit_size(actual_format);
+    let total = match property_bytes(nitems, actual_format) {
+        Some(total) => total,
+        // A hostile or corrupt property must not be able to overflow `usize`
+        // and make us slice past the end of the X server's buffer.
+        None => {
+            (xlib.XFree)(data as *mut _);
+            return None;
+        }
+    };
     let bytes = std::slice::from_raw_parts(data, total);
     let result = if actual_type == atoms.utf8 || actual_type == atoms.string {
         String::from_utf8(bytes.to_vec()).ok().map(ClipPayload::Text)
@@ -603,10 +621,21 @@ unsafe fn read_raw_property(
     if rc != 0 || data.is_null() {
         return Vec::new();
     }
-    let total = (nitems as usize) * unit_size(actual_format);
+    let total = property_bytes(nitems, actual_format).unwrap_or(0);
     let bytes = std::slice::from_raw_parts(data, total).to_vec();
     (xlib.XFree)(data as *mut _);
     bytes
+}
+
+/// Bytes a property actually occupies, or None when the multiplication would
+/// overflow (a property claiming `usize::MAX` items is not a real clipboard).
+///
+/// `nitems * unit_size` was an unchecked multiply on values the X server
+/// controls; the result was used as a slice length.
+fn property_bytes(nitems: std::os::raw::c_ulong, format: std::os::raw::c_int) -> Option<usize> {
+    let unit = unit_size(format);
+    let items = usize::try_from(nitems).ok()?;
+    items.checked_mul(unit)
 }
 
 /// Bytes per unit for a property format (32-bit = atom-sized).

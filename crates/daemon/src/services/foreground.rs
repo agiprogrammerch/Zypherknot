@@ -133,6 +133,11 @@ impl ContextRules {
 }
 
 /// Detect the foreground app (X11/EWMH poll).
+///
+/// One-shot helper: it opens a display, polls, and closes it again. The daemon's
+/// 500 ms watcher uses [`ForegroundWatcher`] instead, which keeps one display
+/// open for its lifetime (an `XOpenDisplay` + 3 round trips per poll stalled the
+/// async runtime twice a second).
 pub fn detect() -> Option<ForegroundApp> {
     if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
         return None;
@@ -156,6 +161,81 @@ pub fn detect() -> Option<ForegroundApp> {
             app_id,
             title,
         })
+    }
+}
+
+/// A display connection kept open across polls.
+///
+/// The poll itself is blocking X I/O, so the daemon runs [`poll`](Self::poll)
+/// on `spawn_blocking` with a shared handle. Xlib connections are not
+/// thread-safe, but the daemon polls sequentially (each poll is awaited before
+/// the next is scheduled), which is why sharing the raw handle is sound here.
+///
+/// [`ForegroundWatcher`]: Self
+#[derive(Default)]
+pub struct ForegroundWatcher {
+    lib: Option<x11_dl::xlib::Xlib>,
+    display: *mut x11_dl::xlib::Display,
+}
+
+impl std::fmt::Debug for ForegroundWatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForegroundWatcher")
+            .field("connected", &!self.display.is_null())
+            .finish()
+    }
+}
+
+// SAFETY: `display` is a libX11 connection used by exactly one task at a time
+// (the daemon awaits each poll before scheduling the next). `lib` owns the
+// dlopen handle and is only touched from that same task.
+unsafe impl Send for ForegroundWatcher {}
+unsafe impl Sync for ForegroundWatcher {}
+
+impl ForegroundWatcher {
+    /// Open a display for repeated polls (headless hosts get an inert watcher).
+    pub fn open() -> Self {
+        if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
+            return Self::default();
+        }
+        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+            return Self::default();
+        };
+        // SAFETY: null-checked before any use.
+        let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
+        if display.is_null() {
+            return Self::default();
+        }
+        Self {
+            lib: Some(xlib),
+            display,
+        }
+    }
+
+    /// Poll the foreground app, reusing the open display.
+    pub fn poll(&self) -> Option<ForegroundApp> {
+        let (xlib, display) = (self.lib.as_ref()?, self.display);
+        // SAFETY: the display was opened in `open()` and is only used here.
+        unsafe {
+            let root = (xlib.XDefaultRootWindow)(display);
+            let active = get_window_property(xlib, display, root, "_NET_ACTIVE_WINDOW")?;
+            let app_id = get_window_text(xlib, display, active, "WM_CLASS")
+                .map(wm_class)
+                .unwrap_or_default();
+            let title = get_window_text(xlib, display, active, "_NET_WM_NAME").unwrap_or_default();
+            Some(ForegroundApp { app_id, title })
+        }
+    }
+}
+
+impl Drop for ForegroundWatcher {
+    fn drop(&mut self) {
+        if let (Some(xlib), display) = (self.lib.as_ref(), self.display) {
+            if !display.is_null() {
+                // SAFETY: the handle came from `XOpenDisplay` above.
+                unsafe { (xlib.XCloseDisplay)(display) };
+            }
+        }
     }
 }
 
@@ -195,8 +275,20 @@ unsafe fn get_window_property(
         }
         return None;
     }
-    // The first 32-bit unit is the window id.
-    let value = *(data as *const x11_dl::xlib::Window);
+    // The first unit is the window id — but its *width* depends on the
+    // property's format: a `format = 32` property is 4 bytes per item, and
+    // reading a `Window` (8 bytes) from it read past the end of the allocation.
+    let unit = if actual_format == 32 { 4 } else { std::mem::size_of::<x11_dl::xlib::Window>() };
+    let available = (nitems as usize).saturating_mul(unit);
+    if available < std::mem::size_of::<x11_dl::xlib::Window>() {
+        (xlib.XFree)(data as *mut _);
+        return None;
+    }
+    // Read exactly one unit, zero-extended: XIDs are 32-bit on the wire.
+    let mut bytes = [0u8; std::mem::size_of::<x11_dl::xlib::Window>()];
+    let unit = unit.min(bytes.len());
+    bytes[..unit].copy_from_slice(std::slice::from_raw_parts(data, unit));
+    let value = x11_dl::xlib::Window::from_ne_bytes(bytes);
     (xlib.XFree)(data as *mut _);
     Some(value)
 }
@@ -306,6 +398,20 @@ mod tests {
         if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
             assert!(detect().is_none());
         }
+    }
+
+    /// The long-lived watcher must not panic and must agree with `detect()`.
+    #[test]
+    fn the_watcher_polls_without_a_display() {
+        let watcher = ForegroundWatcher::open();
+        // On a headless host the watcher is inert; with a display it returns
+        // the same shape of answer `detect()` would.
+        if std::env::var("DISPLAY").map(|d| d.is_empty()).unwrap_or(true) {
+            assert!(watcher.poll().is_none());
+            assert!(detect().is_none());
+        }
+        // Dropping the watcher (closing the display) must not panic either.
+        drop(watcher);
     }
 
     #[test]
